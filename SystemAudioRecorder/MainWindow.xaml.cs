@@ -31,11 +31,24 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent(); Directory.CreateDirectory(TempDir); CleanupOldFiles(); RefreshWindows();
+        UpdateScreenOptionState();
         timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
         timer.Tick += (_, _) => DurationText.Text = clock.Elapsed.ToString(@"hh\:mm\:ss"); timer.Start();
         WindowRadio.Checked += (_, _) => WindowCombo.IsEnabled = true;
         FullScreenRadio.Checked += (_, _) => WindowCombo.IsEnabled = false;
         RegionRadio.Checked += (_, _) => WindowCombo.IsEnabled = false;
+    }
+
+    private void ScreenCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        if (IsInitialized) UpdateScreenOptionState();
+    }
+
+    private void UpdateScreenOptionState()
+    {
+        bool enabled = ScreenCheck.IsChecked == true && !recording;
+        ScreenOptions.IsEnabled = enabled;
+        VideoOptions.IsEnabled = enabled;
     }
 
     private static void CleanupOldFiles()
@@ -127,6 +140,8 @@ public partial class MainWindow : Window
             clock.Restart();
             StartButton.IsEnabled = false;
             StopButton.IsEnabled = true;
+            ScreenCheck.IsEnabled = false;
+            UpdateScreenOptionState();
             StatusText.Text = "录制中";
             StatusDetail.Text = captureScreen
                 ? $"{SelectedFps()} FPS · 屏幕录制 · 系统声音 {(captureSystem ? "开启" : "关闭")} · 麦克风 {(captureMic ? "开启" : "关闭")}"
@@ -213,6 +228,8 @@ public partial class MainWindow : Window
         recording = false;
         clock.Stop();
         StopButton.IsEnabled = false;
+        ScreenCheck.IsEnabled = true;
+        UpdateScreenOptionState();
         StatusText.Text = "正在结束";
 
         if (ffmpeg != null)
@@ -347,6 +364,7 @@ public partial class MainWindow : Window
                 FileText.Text = $"录制完成：{new FileInfo(tempFinal!).Length / 1024d / 1024d:0.0} MB · 尚未保存";
                 StatusText.Text = "待保存";
                 PreviewButton.IsEnabled = SaveButton.IsEnabled = DeleteButton.IsEnabled = true;
+                SaveButton.Content = Path.GetExtension(tempFinal).Equals(".mp4", StringComparison.OrdinalIgnoreCase) ? "保存录屏..." : "保存音频...";
                 StartButton.IsEnabled = false;
             }
             catch (Exception ex)
