@@ -1,4 +1,4 @@
-name: Build Windows EXE
+name: Build and Release System Recorder
 
 on:
   workflow_dispatch:
@@ -10,7 +10,6 @@ permissions:
 
 jobs:
   build:
-    name: Build self-contained Windows x64
     runs-on: windows-latest
     steps:
       - name: Checkout source
@@ -21,21 +20,34 @@ jobs:
         with:
           dotnet-version: 8.0.x
 
-      - name: Publish application
-        run: dotnet publish .\SystemAudioRecorder\SystemAudioRecorder.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o .\publish
+      - name: Download FFmpeg for Windows
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile ffmpeg.zip
+          Expand-Archive -Path ffmpeg.zip -DestinationPath ffmpeg-extracted -Force
+          $ffmpeg = Get-ChildItem -Path ffmpeg-extracted -Filter ffmpeg.exe -Recurse | Select-Object -First 1
+          if (-not $ffmpeg) { throw "ffmpeg.exe was not found in the downloaded archive." }
+          Copy-Item $ffmpeg.FullName .\SystemAudioRecorder\ffmpeg.exe -Force
 
-      - name: Upload EXE artifact
+      - name: Publish self-contained Windows x64 app
+        run: dotnet publish .\SystemAudioRecorder\SystemAudioRecorder.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false -o .\publish
+
+      - name: Package application with FFmpeg
+        shell: pwsh
+        run: Compress-Archive -Path .\publish\* -DestinationPath .\SystemRecorder-Windows-x64.zip -Force
+
+      - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SystemAudioRecorder-Windows-x64
-          path: publish/
+          name: SystemRecorder-Windows-x64
+          path: SystemRecorder-Windows-x64.zip
           if-no-files-found: error
           retention-days: 14
 
-      - name: Create Release
+      - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ github.run_number }}
-          name: SystemAudioRecorder v${{ github.run_number }}
-          files: publish/*
-
+          name: System Recorder v${{ github.run_number }}
+          files: SystemRecorder-Windows-x64.zip
+          generate_release_notes: true
