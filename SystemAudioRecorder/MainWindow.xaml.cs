@@ -60,25 +60,87 @@ public partial class MainWindow : Window
     private async void StartButton_Click(object sender, RoutedEventArgs e)
     {
         if (recording) return;
-        if (!File.Exists(FfmpegPath)) { MessageBox.Show(this, "缺少 ffmpeg.exe。请使用 GitHub Actions 构建包中的完整发布文件。", "缺少编码组件", MessageBoxButton.OK, MessageBoxImage.Error); return; }
-        if (RegionRadio.IsChecked == true && (regionW <= 0 || regionH <= 0)) { MessageBox.Show(this, "请先点击“选择区域”。"); return; }
-        if (WindowRadio.IsChecked == true && WindowCombo.SelectedItem is not WindowItem) { MessageBox.Show(this, "请先选择要录制的窗口。"); return; }
+
+        bool captureScreen = ScreenCheck.IsChecked == true;
+        bool captureSystem = SystemAudioCheck.IsChecked == true;
+        bool captureMic = MicrophoneCheck.IsChecked == true;
+
+        if (!captureScreen && !captureSystem && !captureMic)
+        {
+            MessageBox.Show(this, "请至少选择一种录制来源：屏幕、系统声音或麦克风。", "没有选择录制来源", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+
+        // Screen capture needs FFmpeg. Audio-only system or microphone capture does not.
+        // FFmpeg is also needed when both audio sources must be mixed into one WAV file.
+        if ((captureScreen || (captureSystem && captureMic)) && !File.Exists(FfmpegPath))
+        {
+            MessageBox.Show(this, $"找不到 FFmpeg：\\n{FfmpegPath}\\n\\n请重新下载完整的 Windows 发布压缩包，并将程序与 ffmpeg.exe 放在同一目录。", "缺少编码组件", MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
+
+        if (captureScreen && RegionRadio.IsChecked == true && (regionW <= 0 || regionH <= 0))
+        {
+            MessageBox.Show(this, "请先点击“选择区域”。");
+            return;
+        }
+        if (captureScreen && WindowRadio.IsChecked == true && WindowCombo.SelectedItem is not WindowItem)
+        {
+            MessageBox.Show(this, "请先选择要录制的窗口。");
+            return;
+        }
+
         try
         {
             string id = DateTime.Now.ToString("yyyyMMdd_HHmmss") + "_" + Guid.NewGuid().ToString("N");
-            tempVideo = Path.Combine(TempDir, $"{id}_video.mp4"); tempSystemAudio = Path.Combine(TempDir, $"{id}_system.wav"); tempMicAudio = Path.Combine(TempDir, $"{id}_mic.wav"); tempFinal = Path.Combine(TempDir, $"{id}.mp4");
-            int fps = SelectedFps(); string codec = ((ComboBoxItem)CodecCombo.SelectedItem!).Tag!.ToString()!; string quality = SelectedInt(QualityCombo, 23).ToString();
-            var args = BuildFfmpegArgs(fps, codec, quality);
-            ffmpeg = new Process { StartInfo = new ProcessStartInfo(FfmpegPath, args) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = false, RedirectStandardInput = true } };
-            ffmpeg.Start();
-            if (SystemAudioCheck.IsChecked == true) StartSystemAudio();
-            // Microphone capture is opt-in only. No microphone object is created unless explicitly checked.
-            if (MicrophoneCheck.IsChecked == true) StartMicrophone();
-            recording = true; clock.Restart(); StartButton.IsEnabled = false; StopButton.IsEnabled = true;
-            StatusText.Text = "录制中"; StatusDetail.Text = $"{fps} FPS · {codec} · 麦克风 {(MicrophoneCheck.IsChecked == true ? "开启" : "关闭")}";
-            PerformanceText.Text = "正在采集画面并编码。停止后将自动合成音视频。"; FileText.Text = "正在写入临时文件，不需要选择保存位置。";
+            tempVideo = captureScreen ? Path.Combine(TempDir, $"{id}_video.mp4") : null;
+            tempSystemAudio = captureSystem ? Path.Combine(TempDir, $"{id}_system.wav") : null;
+            tempMicAudio = captureMic ? Path.Combine(TempDir, $"{id}_mic.wav") : null;
+            tempFinal = Path.Combine(TempDir, id + (captureScreen ? ".mp4" : ".wav"));
+
+            if (captureScreen)
+            {
+                int fps = SelectedFps();
+                string codec = ((ComboBoxItem)CodecCombo.SelectedItem!).Tag!.ToString()!;
+                string quality = SelectedInt(QualityCombo, 23).ToString();
+                var args = BuildFfmpegArgs(fps, codec, quality);
+                ffmpeg = new Process
+                {
+                    StartInfo = new ProcessStartInfo(FfmpegPath, args)
+                    {
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                        RedirectStandardError = true,
+                        RedirectStandardInput = true
+                    }
+                };
+                ffmpeg.Start();
+            }
+
+            // Audio capture is independent from screen capture. No FFmpeg video process is
+            // created for audio-only sessions.
+            if (captureSystem) StartSystemAudio();
+            // Microphone capture is opt-in only. No microphone object is created unless checked.
+            if (captureMic) StartMicrophone();
+
+            recording = true;
+            clock.Restart();
+            StartButton.IsEnabled = false;
+            StopButton.IsEnabled = true;
+            StatusText.Text = "录制中";
+            StatusDetail.Text = captureScreen
+                ? $"{SelectedFps()} FPS · 屏幕录制 · 系统声音 {(captureSystem ? "开启" : "关闭")} · 麦克风 {(captureMic ? "开启" : "关闭")}"
+                : $"独立音频录制 · 系统声音 {(captureSystem ? "开启" : "关闭")} · 麦克风 {(captureMic ? "开启" : "关闭")}";
+            PerformanceText.Text = captureScreen
+                ? "正在采集画面与所选音频来源。停止后自动合成 MP4。"
+                : "正在独立采集音频，不会启动屏幕录制。停止后生成 WAV 音频文件。";
+            FileText.Text = "正在写入临时文件，不需要选择保存位置。";
         }
-        catch (Exception ex) { await StopCaptureAsync(false); MessageBox.Show(this, "无法开始录制：\n" + ex.Message, "错误", MessageBoxButton.OK, MessageBoxImage.Error); }
+        catch (Exception ex)
+        {
+            await StopCaptureAsync(false);
+            MessageBox.Show(this, "无法开始录制：\\n" + ex.Message, "错误", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
     }
 
     private string BuildFfmpegArgs(int fps, string codec, string quality)
@@ -146,46 +208,166 @@ public partial class MainWindow : Window
     private async void StopButton_Click(object sender, RoutedEventArgs e) => await StopCaptureAsync(true);
     private async Task StopCaptureAsync(bool keep)
     {
-        if (!recording && ffmpeg == null) return;
-        recording = false; clock.Stop(); StopButton.IsEnabled = false; StatusText.Text = "正在结束";
-        try { if (ffmpeg != null && !ffmpeg.HasExited) { ffmpeg.StandardInput.WriteLine("q"); ffmpeg.StandardInput.Flush(); await ffmpeg.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30)); } } catch { try { ffmpeg?.Kill(true); } catch { } }
-        ffmpeg?.Dispose(); ffmpeg = null;
-        if (systemCapture != null)
-        {
-            var cap = systemCapture; var stopped = new TaskCompletionSource();
-            EventHandler<StoppedEventArgs> handler = (_, _) => stopped.TrySetResult(); cap.RecordingStopped += handler;
-            try { cap.StopRecording(); await stopped.Task.WaitAsync(TimeSpan.FromSeconds(5)); } catch { }
-            cap.RecordingStopped -= handler; cap.Dispose(); systemCapture = null;
-        }
-        systemWriter?.Dispose(); systemWriter = null;
-        if (micCapture != null)
-        {
-            var cap = micCapture; var stopped = new TaskCompletionSource();
-            EventHandler<StoppedEventArgs> handler = (_, _) => stopped.TrySetResult(); cap.RecordingStopped += handler;
-            try { cap.StopRecording(); await stopped.Task.WaitAsync(TimeSpan.FromSeconds(5)); } catch { }
-            cap.RecordingStopped -= handler; cap.Dispose(); micCapture = null;
-        }
-        micWriter?.Dispose(); micWriter = null;
-        if (keep && tempVideo != null && File.Exists(tempVideo))
+        if (!recording && ffmpeg == null && systemCapture == null && micCapture == null) return;
+
+        recording = false;
+        clock.Stop();
+        StopButton.IsEnabled = false;
+        StatusText.Text = "正在结束";
+
+        if (ffmpeg != null)
         {
             try
             {
-                var inputs = new List<string> { "-i " + Q(tempVideo) }; bool hasSys = tempSystemAudio != null && File.Exists(tempSystemAudio) && new FileInfo(tempSystemAudio).Length > 44; bool hasMic = MicrophoneCheck.IsChecked == true && tempMicAudio != null && File.Exists(tempMicAudio) && new FileInfo(tempMicAudio).Length > 44;
-                if (hasSys) inputs.Add("-i " + Q(tempSystemAudio!)); if (hasMic) inputs.Add("-i " + Q(tempMicAudio!));
-                string mix;
-                if (hasSys && hasMic) mix = "-filter_complex \"[1:a][2:a]amix=inputs=2:duration=longest:dropout_transition=2[a]\" -map 0:v -map \"[a]\"";
-                else if (hasSys) mix = "-map 0:v -map 1:a"; else if (hasMic) mix = "-map 0:v -map 1:a"; else mix = "-map 0:v";
-                string muxArgs = "-hide_banner -y " + string.Join(" ", inputs) + " " + mix + " -c:v copy " + ((hasSys || hasMic) ? "-c:a aac -b:a 192k " : "") + Q(tempFinal!);
-                var mux = Process.Start(new ProcessStartInfo(FfmpegPath, muxArgs) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = false })!;
-                await mux.WaitForExitAsync(); if (mux.ExitCode != 0) throw new Exception(await mux.StandardError.ReadToEndAsync());
-                File.Delete(tempVideo); if (File.Exists(tempSystemAudio)) File.Delete(tempSystemAudio); if (File.Exists(tempMicAudio)) File.Delete(tempMicAudio);
-                FileText.Text = $"录制完成：{new FileInfo(tempFinal!).Length / 1024d / 1024d:0.0} MB · 尚未保存"; StatusText.Text = "待保存"; StatusDetail.Text = "音视频已合成 MP4";
-                PreviewButton.IsEnabled = SaveButton.IsEnabled = DeleteButton.IsEnabled = true; StartButton.IsEnabled = false;
+                if (!ffmpeg.HasExited)
+                {
+                    ffmpeg.StandardInput.WriteLine("q");
+                    ffmpeg.StandardInput.Flush();
+                    await ffmpeg.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
+                }
             }
-            catch (Exception ex) { MessageBox.Show(this, "音视频合成失败：\n" + ex.Message + "\n临时文件仍保留。", "合成失败", MessageBoxButton.OK, MessageBoxImage.Error); StartButton.IsEnabled = true; }
+            catch
+            {
+                try { ffmpeg.Kill(true); } catch { }
+            }
+            ffmpeg.Dispose();
+            ffmpeg = null;
         }
-        else { StartButton.IsEnabled = true; StatusText.Text = "待机"; }
-        if (closingAfterStop) { closingAfterStop = false; Close(); }
+
+        if (systemCapture != null)
+        {
+            var cap = systemCapture;
+            var stopped = new TaskCompletionSource();
+            EventHandler<StoppedEventArgs> handler = (_, _) => stopped.TrySetResult();
+            cap.RecordingStopped += handler;
+            try { cap.StopRecording(); await stopped.Task.WaitAsync(TimeSpan.FromSeconds(5)); } catch { }
+            cap.RecordingStopped -= handler;
+            cap.Dispose();
+            systemCapture = null;
+        }
+        systemWriter?.Dispose();
+        systemWriter = null;
+
+        if (micCapture != null)
+        {
+            var cap = micCapture;
+            var stopped = new TaskCompletionSource();
+            EventHandler<StoppedEventArgs> handler = (_, _) => stopped.TrySetResult();
+            cap.RecordingStopped += handler;
+            try { cap.StopRecording(); await stopped.Task.WaitAsync(TimeSpan.FromSeconds(5)); } catch { }
+            cap.RecordingStopped -= handler;
+            cap.Dispose();
+            micCapture = null;
+        }
+        micWriter?.Dispose();
+        micWriter = null;
+
+        if (keep)
+        {
+            try
+            {
+                bool hasVideo = tempVideo != null && File.Exists(tempVideo) && new FileInfo(tempVideo).Length > 0;
+                bool hasSys = tempSystemAudio != null && File.Exists(tempSystemAudio) && new FileInfo(tempSystemAudio).Length > 44;
+                bool hasMic = tempMicAudio != null && File.Exists(tempMicAudio) && new FileInfo(tempMicAudio).Length > 44;
+
+                if (hasVideo)
+                {
+                    var inputs = new List<string> { "-i " + Q(tempVideo!) };
+                    if (hasSys) inputs.Add("-i " + Q(tempSystemAudio!));
+                    if (hasMic) inputs.Add("-i " + Q(tempMicAudio!));
+
+                    string map;
+                    if (hasSys && hasMic)
+                        map = "-filter_complex \"[1:a][2:a]amix=inputs=2:duration=longest:dropout_transition=2[a]\" -map 0:v -map \"[a]\"";
+                    else if (hasSys)
+                        map = "-map 0:v -map 1:a";
+                    else if (hasMic)
+                        map = "-map 0:v -map 1:a";
+                    else
+                        map = "-map 0:v";
+
+                    string muxArgs = "-hide_banner -y " + string.Join(" ", inputs) + " " + map +
+                        " -c:v copy " + ((hasSys || hasMic) ? "-c:a aac -b:a 192k " : "") + Q(tempFinal!);
+
+                    using var mux = new Process
+                    {
+                        StartInfo = new ProcessStartInfo(FfmpegPath, muxArgs)
+                        {
+                            UseShellExecute = false,
+                            CreateNoWindow = true,
+                            RedirectStandardError = true
+                        }
+                    };
+                    mux.Start();
+                    Task<string> errorTask = mux.StandardError.ReadToEndAsync();
+                    await mux.WaitForExitAsync();
+                    string muxError = await errorTask;
+                    if (mux.ExitCode != 0) throw new Exception(muxError);
+
+                    StatusDetail.Text = "屏幕与音频已合成为 MP4";
+                }
+                else if (hasSys || hasMic)
+                {
+                    if (hasSys && hasMic)
+                    {
+                        string mixArgs = "-hide_banner -y -i " + Q(tempSystemAudio!) + " -i " + Q(tempMicAudio!) +
+                            " -filter_complex \"[0:a][1:a]amix=inputs=2:duration=longest:dropout_transition=2[a]\" -map \"[a]\" -c:a pcm_s16le " + Q(tempFinal!);
+
+                        using var mix = new Process
+                        {
+                            StartInfo = new ProcessStartInfo(FfmpegPath, mixArgs)
+                            {
+                                UseShellExecute = false,
+                                CreateNoWindow = true,
+                                RedirectStandardError = true
+                            }
+                        };
+                        mix.Start();
+                        Task<string> errorTask = mix.StandardError.ReadToEndAsync();
+                        await mix.WaitForExitAsync();
+                        string mixError = await errorTask;
+                        if (mix.ExitCode != 0) throw new Exception(mixError);
+                    }
+                    else
+                    {
+                        string source = hasSys ? tempSystemAudio! : tempMicAudio!;
+                        File.Copy(source, tempFinal!, true);
+                    }
+
+                    StatusDetail.Text = "音频已独立保存为 WAV，没有启动屏幕采集";
+                }
+                else
+                {
+                    throw new Exception("没有采集到有效的录制数据。");
+                }
+
+                foreach (var f in new[] { tempVideo, tempSystemAudio, tempMicAudio })
+                    try { if (f != null && File.Exists(f)) File.Delete(f); } catch { }
+
+                FileText.Text = $"录制完成：{new FileInfo(tempFinal!).Length / 1024d / 1024d:0.0} MB · 尚未保存";
+                StatusText.Text = "待保存";
+                PreviewButton.IsEnabled = SaveButton.IsEnabled = DeleteButton.IsEnabled = true;
+                StartButton.IsEnabled = false;
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "录制文件处理失败：\\n" + ex.Message + "\\n临时文件仍保留。", "处理失败", MessageBoxButton.OK, MessageBoxImage.Error);
+                StartButton.IsEnabled = true;
+                StatusText.Text = "处理失败";
+            }
+        }
+        else
+        {
+            DeleteTemp();
+            StartButton.IsEnabled = true;
+            StatusText.Text = "待机";
+        }
+
+        if (closingAfterStop)
+        {
+            closingAfterStop = false;
+            Close();
+        }
     }
     private static string Q(string s) => "\"" + s.Replace("\"", "\\\"") + "\"";
 
@@ -193,8 +375,26 @@ public partial class MainWindow : Window
     private void SaveButton_Click(object sender, RoutedEventArgs e)
     {
         if (tempFinal == null || !File.Exists(tempFinal)) return;
-        var d = new SaveFileDialog { Filter = "MP4 视频 (*.mp4)|*.mp4", DefaultExt = ".mp4", FileName = $"ScreenRecording_{DateTime.Now:yyyyMMdd_HHmmss}.mp4" };
-        if (d.ShowDialog(this) == true) { try { File.Copy(tempFinal, d.FileName, true); DeleteTemp(); FileText.Text = "已保存：" + d.FileName; StatusText.Text = "已保存"; StartButton.IsEnabled = true; } catch (Exception ex) { MessageBox.Show(this, ex.Message); } }
+        bool isVideo = Path.GetExtension(tempFinal).Equals(".mp4", StringComparison.OrdinalIgnoreCase);
+        string extension = isVideo ? ".mp4" : ".wav";
+        var d = new SaveFileDialog
+        {
+            Filter = isVideo ? "MP4 视频 (*.mp4)|*.mp4" : "WAV 音频 (*.wav)|*.wav",
+            DefaultExt = extension,
+            FileName = $"{(isVideo ? "ScreenRecording" : "AudioRecording")}_{DateTime.Now:yyyyMMdd_HHmmss}{extension}"
+        };
+        if (d.ShowDialog(this) == true)
+        {
+            try
+            {
+                File.Copy(tempFinal, d.FileName, true);
+                DeleteTemp();
+                FileText.Text = "已保存：" + d.FileName;
+                StatusText.Text = "已保存";
+                StartButton.IsEnabled = true;
+            }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message); }
+        }
     }
     private void DeleteButton_Click(object sender, RoutedEventArgs e) { if (MessageBox.Show(this, "确定删除未保存的视频？", "确认", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes) { DeleteTemp(); StartButton.IsEnabled = true; StatusText.Text = "待机"; FileText.Text = "临时录制已删除。"; } }
     private void DeleteTemp() { foreach (var f in new[] { tempFinal, tempVideo, tempSystemAudio, tempMicAudio }) try { if (f != null && File.Exists(f)) File.Delete(f); } catch { } tempFinal = tempVideo = tempSystemAudio = tempMicAudio = null; PreviewButton.IsEnabled = SaveButton.IsEnabled = DeleteButton.IsEnabled = false; }

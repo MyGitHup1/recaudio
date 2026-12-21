@@ -32,9 +32,30 @@ jobs:
       - name: Publish self-contained Windows x64 app
         run: dotnet publish .\SystemAudioRecorder\SystemAudioRecorder.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false -o .\publish
 
-      - name: Package application with FFmpeg
+      - name: Verify and stage FFmpeg beside the application
         shell: pwsh
-        run: Compress-Archive -Path .\publish\* -DestinationPath .\SystemRecorder-Windows-x64.zip -Force
+        run: |
+          $source = ".\SystemAudioRecorder\ffmpeg.exe"
+          $destination = ".\publish\ffmpeg.exe"
+          if (-not (Test-Path $source)) { throw "FFmpeg source file is missing: $source" }
+          Copy-Item $source $destination -Force
+          if (-not (Test-Path $destination)) { throw "FFmpeg was not copied to the publish directory." }
+          if ((Get-Item $destination).Length -lt 1MB) { throw "The published ffmpeg.exe is unexpectedly small." }
+          Write-Host "Verified FFmpeg: $destination"
+          Get-Item .\publish\SystemAudioRecorder.exe, $destination | Select-Object Name, Length
+
+      - name: Package application and verify archive contents
+        shell: pwsh
+        run: |
+          if (-not (Test-Path ".\publish\SystemAudioRecorder.exe")) { throw "Application executable is missing." }
+          if (-not (Test-Path ".\publish\ffmpeg.exe")) { throw "ffmpeg.exe is missing from publish output." }
+          Compress-Archive -Path .\publish\* -DestinationPath .\SystemRecorder-Windows-x64.zip -Force
+          $verify = ".\package-verify"
+          Expand-Archive -Path .\SystemRecorder-Windows-x64.zip -DestinationPath $verify -Force
+          if (-not (Test-Path "$verify\ffmpeg.exe")) { throw "Release archive does not contain ffmpeg.exe." }
+          if (-not (Test-Path "$verify\SystemAudioRecorder.exe")) { throw "Release archive does not contain SystemAudioRecorder.exe." }
+          Write-Host "Release archive verified successfully."
+          Get-ChildItem $verify | Select-Object Name, Length
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
