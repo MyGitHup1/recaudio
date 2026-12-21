@@ -1,91 +1,13 @@
 <Window x:Class="SystemAudioRecorder.MainWindow"
-        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="SystemAudioRecorder" Height="570" Width="720"
-        MinHeight="540" MinWidth="640" WindowStartupLocation="CenterScreen"
-        Background="#F3F7FA">
-  <Grid Margin="28">
-    <Grid.RowDefinitions>
-      <RowDefinition Height="Auto"/>
-      <RowDefinition Height="Auto"/>
-      <RowDefinition Height="*"/>
-      <RowDefinition Height="Auto"/>
-    </Grid.RowDefinitions>
-    <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,20">
-      <Border Width="42" Height="42" CornerRadius="12" Background="#DDF1FC">
-        <TextBlock Text="♫" FontSize="27" Foreground="#168BCB"
-                   HorizontalAlignment="Center" VerticalAlignment="Center"/>
-      </Border>
-      <StackPanel Margin="12,0,0,0" VerticalAlignment="Center">
-        <TextBlock Text="SystemAudioRecorder" FontSize="22" FontWeight="Bold" Foreground="#183247"/>
-        <TextBlock Text="Windows 系统音频录制" FontSize="12" Foreground="#718797"/>
-      </StackPanel>
-    </StackPanel>
-    <Border Grid.Row="1" Background="White" CornerRadius="16" Padding="22" Margin="0,0,0,16">
-      <StackPanel>
-        <Grid>
-          <TextBlock Text="录制时长" FontSize="13" Foreground="#718797"/>
-          <Border x:Name="StatusPill" HorizontalAlignment="Right" Background="#EDF2F5" CornerRadius="10" Padding="10,4">
-            <TextBlock x:Name="StatusText" Text="待机" FontSize="12" Foreground="#607786"/>
-          </Border>
-        </Grid>
-        <TextBlock x:Name="DurationText" Text="00:00:00" FontSize="43" FontFamily="Consolas"
-                   FontWeight="SemiBold" Foreground="#183247" Margin="0,7,0,14"/>
-        <TextBlock x:Name="DeviceText" Text="默认播放设备：等待初始化" FontSize="12" Foreground="#718797"/>
-      </StackPanel>
-    </Border>
-    <Border Grid.Row="2" Background="White" CornerRadius="16" Padding="22" Margin="0,0,0,16">
-      <Grid>
-        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-        <TextBlock Text="实时音频电平" FontSize="16" FontWeight="Bold" Foreground="#183247"/>
-        <Grid Grid.Row="1" Margin="0,20,0,0">
-          <Grid.ColumnDefinitions><ColumnDefinition Width="58"/><ColumnDefinition Width="*"/><ColumnDefinition Width="58"/></Grid.ColumnDefinitions>
-          <TextBlock Text="LEFT" VerticalAlignment="Center" FontSize="11" Foreground="#718797"/>
-          <ProgressBar x:Name="LeftLevel" Grid.Column="1" Height="12" Maximum="1" Foreground="#269BD8"/>
-          <TextBlock x:Name="LeftDb" Grid.Column="2" Text="-∞ dB" TextAlignment="Right" VerticalAlignment="Center" FontSize="11"/>
-        </Grid>
-        <Grid Grid.Row="2" Margin="0,13,0,0">
-          <Grid.ColumnDefinitions><ColumnDefinition Width="58"/><ColumnDefinition Width="*"/><ColumnDefinition Width="58"/></Grid.ColumnDefinitions>
-          <TextBlock Text="RIGHT" VerticalAlignment="Center" FontSize="11" Foreground="#718797"/>
-          <ProgressBar x:Name="RightLevel" Grid.Column="1" Height="12" Maximum="1" Foreground="#269BD8"/>
-          <TextBlock x:Name="RightDb" Grid.Column="2" Text="-∞ dB" TextAlignment="Right" VerticalAlignment="Center" FontSize="11"/>
-        </Grid>
-        <StackPanel Grid.Row="3" VerticalAlignment="Bottom" Margin="0,25,0,0">
-          <TextBlock Text="录制参数" FontSize="14" FontWeight="Bold" Foreground="#183247" Margin="0,0,0,12"/>
-          <UniformGrid Columns="3">
-            <Border Background="#F4F8FB" CornerRadius="9" Padding="12" Margin="0,0,8,0">
-              <StackPanel><TextBlock Text="格式" FontSize="11" Foreground="#718797"/><TextBlock Text="WAV / PCM" FontSize="14" FontWeight="SemiBold" Margin="0,4,0,0"/></StackPanel>
-            </Border>
-            <Border Background="#F4F8FB" CornerRadius="9" Padding="12" Margin="0,0,8,0">
-              <StackPanel><TextBlock Text="位深" FontSize="11" Foreground="#718797"/><TextBlock Text="16-bit" FontSize="14" FontWeight="SemiBold" Margin="0,4,0,0"/></StackPanel>
-            </Border>
-            <Border Background="#F4F8FB" CornerRadius="9" Padding="12">
-              <StackPanel><TextBlock Text="采样率 / 声道" FontSize="11" Foreground="#718797"/><TextBlock x:Name="FormatText" Text="跟随设备" FontSize="14" FontWeight="SemiBold" Margin="0,4,0,0"/></StackPanel>
-            </Border>
-          </UniformGrid>
-        </StackPanel>
-      </Grid>
-    </Border>
-    <Grid Grid.Row="3">
-      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-      <TextBlock x:Name="FileText" Text="录制文件将暂存于系统临时目录，停止后可选择保存。" FontSize="11" Foreground="#718797"
-                 TextTrimming="CharacterEllipsis" Margin="2,0,2,10"/>
-      <StackPanel Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,0,0,9">
-        <Button x:Name="StartButton" Content="●  开始录制" Background="#D94B52" Foreground="White"
-                Padding="18,11" Margin="5,0" Click="StartButton_Click"/>
-        <Button x:Name="PauseButton" Content="Ⅱ  暂停" IsEnabled="False" Padding="18,11" Margin="5,0"
-                Click="PauseButton_Click"/>
-        <Button x:Name="StopButton" Content="■  停止" IsEnabled="False" Padding="18,11" Margin="5,0"
-                Click="StopButton_Click"/>
-      </StackPanel>
-      <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Center">
-        <Button x:Name="PreviewButton" Content="▶  试听" IsEnabled="False" Padding="15,8" Margin="5,0"
-                Click="PreviewButton_Click"/>
-        <Button x:Name="SaveButton" Content="保存录音..." IsEnabled="False" Padding="15,8" Margin="5,0"
-                Click="SaveButton_Click"/>
-        <Button x:Name="DeleteButton" Content="删除录音" IsEnabled="False" Padding="15,8" Margin="5,0"
-                Click="DeleteButton_Click"/>
-      </StackPanel>
-    </Grid>
-  </Grid>
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Title="System Recorder" Height="760" Width="780" MinHeight="680" MinWidth="700" WindowStartupLocation="CenterScreen" Background="#F3F7FA">
+ <ScrollViewer VerticalScrollBarVisibility="Auto"><Grid Margin="26"><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+  <StackPanel Orientation="Horizontal" Margin="0,0,0,18"><Border Width="44" Height="44" CornerRadius="12" Background="#DDF1FC"><TextBlock Text="◉" FontSize="27" Foreground="#168BCB" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border><StackPanel Margin="12,0,0,0" VerticalAlignment="Center"><TextBlock Text="System Recorder" FontSize="23" FontWeight="Bold" Foreground="#183247"/><TextBlock Text="屏幕 · 系统音频 · 可选麦克风" FontSize="12" Foreground="#718797"/></StackPanel></StackPanel>
+  <Border Grid.Row="1" Background="White" CornerRadius="14" Padding="18" Margin="0,0,0,14"><StackPanel><Grid><TextBlock Text="录制时长" Foreground="#718797"/><TextBlock x:Name="StatusText" Text="待机" HorizontalAlignment="Right" Foreground="#607786"/></Grid><TextBlock x:Name="DurationText" Text="00:00:00" FontSize="38" FontFamily="Consolas" FontWeight="SemiBold" Foreground="#183247" Margin="0,5,0,0"/><TextBlock x:Name="StatusDetail" Text="准备就绪" FontSize="12" Foreground="#718797"/></StackPanel></Border>
+  <Border Grid.Row="2" Background="White" CornerRadius="14" Padding="18" Margin="0,0,0,14"><StackPanel><TextBlock Text="录制范围" FontSize="16" FontWeight="Bold" Foreground="#183247" Margin="0,0,0,12"/><WrapPanel VerticalAlignment="Center"><RadioButton x:Name="FullScreenRadio" Content="整个屏幕" IsChecked="True" GroupName="CaptureMode" Margin="0,0,22,8"/><RadioButton x:Name="WindowRadio" Content="指定窗口" GroupName="CaptureMode" Margin="0,0,22,8"/><RadioButton x:Name="RegionRadio" Content="框选区域" GroupName="CaptureMode" Margin="0,0,12,8"/><Button x:Name="SelectRegionButton" Content="选择区域..." Padding="10,4" Click="SelectRegionButton_Click"/></WrapPanel><ComboBox x:Name="WindowCombo" Margin="0,8,0,0" Height="32" IsEnabled="False" DisplayMemberPath="Title"/><TextBlock x:Name="RegionText" Text="区域：尚未选择" Foreground="#718797" FontSize="11" Margin="0,7,0,0"/></StackPanel></Border>
+  <Border Grid.Row="3" Background="White" CornerRadius="14" Padding="18" Margin="0,0,0,14"><StackPanel><TextBlock Text="视频与音频设置" FontSize="16" FontWeight="Bold" Foreground="#183247" Margin="0,0,0,12"/><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions><StackPanel Margin="0,0,10,0"><TextBlock Text="帧率" FontSize="12" Foreground="#718797"/><ComboBox x:Name="FpsCombo" Height="32" SelectedIndex="0"><ComboBoxItem Content="自动推荐" Tag="auto"/><ComboBoxItem Content="30 FPS" Tag="30"/><ComboBoxItem Content="60 FPS" Tag="60"/><ComboBoxItem Content="120 FPS" Tag="120"/><ComboBoxItem Content="144 FPS" Tag="144"/><ComboBoxItem Content="165 FPS" Tag="165"/></ComboBox></StackPanel><StackPanel Grid.Column="1" Margin="5,0"><TextBlock Text="视频编码" FontSize="12" Foreground="#718797"/><ComboBox x:Name="CodecCombo" Height="32" SelectedIndex="0"><ComboBoxItem Content="自动（优先 NVENC）" Tag="auto"/><ComboBoxItem Content="H.264 / NVENC" Tag="h264_nvenc"/><ComboBoxItem Content="H.265 / NVENC" Tag="hevc_nvenc"/><ComboBoxItem Content="H.264 / CPU" Tag="libx264"/></ComboBox></StackPanel><StackPanel Grid.Column="2" Margin="10,0,0,0"><TextBlock Text="画质" FontSize="12" Foreground="#718797"/><ComboBox x:Name="QualityCombo" Height="32" SelectedIndex="1"><ComboBoxItem Content="高" Tag="18"/><ComboBoxItem Content="标准" Tag="23"/><ComboBoxItem Content="省空间" Tag="28"/></ComboBox></StackPanel></Grid><CheckBox x:Name="SystemAudioCheck" Content="录制系统声音" IsChecked="True" Margin="0,15,0,7"/><CheckBox x:Name="MicrophoneCheck" Content="录制麦克风（默认关闭，需要时手动开启）" IsChecked="False"/><TextBlock Text="麦克风只有勾选后才会启动采集。视频输出为 MP4。" FontSize="11" Foreground="#718797" Margin="22,3,0,0"/></StackPanel></Border>
+  <Border Grid.Row="4" Background="White" CornerRadius="14" Padding="18" Margin="0,0,0,14"><StackPanel><TextBlock Text="录制控制" FontSize="16" FontWeight="Bold" Foreground="#183247"/><TextBlock x:Name="PerformanceText" Text="等待录制" FontSize="12" Foreground="#718797" Margin="0,8,0,14"/><WrapPanel HorizontalAlignment="Center"><Button x:Name="StartButton" Content="● 开始录制" Background="#D94B52" Foreground="White" Padding="18,10" Margin="4" Click="StartButton_Click"/><Button x:Name="StopButton" Content="■ 停止" Padding="18,10" Margin="4" IsEnabled="False" Click="StopButton_Click"/></WrapPanel><TextBlock x:Name="FileText" Text="录制完成后暂存于临时目录，可预览并另存为。" FontSize="11" Foreground="#718797" Margin="0,12,0,8" TextWrapping="Wrap"/><WrapPanel HorizontalAlignment="Center"><Button x:Name="PreviewButton" Content="▶ 预览" Padding="14,7" Margin="4" IsEnabled="False" Click="PreviewButton_Click"/><Button x:Name="SaveButton" Content="保存视频..." Padding="14,7" Margin="4" IsEnabled="False" Click="SaveButton_Click"/><Button x:Name="DeleteButton" Content="删除" Padding="14,7" Margin="4" IsEnabled="False" Click="DeleteButton_Click"/></WrapPanel></StackPanel></Border>
+  <TextBlock Grid.Row="5" Text="提示：高帧率会显著增加编码与磁盘负载。首次使用建议先测试 30/60 FPS。" Foreground="#718797" FontSize="11" TextWrapping="Wrap"/>
+ </Grid></ScrollViewer>
 </Window>
