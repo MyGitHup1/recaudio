@@ -110,7 +110,7 @@ public partial class MainWindow : Window
                     {
                         UseShellExecute = false,
                         CreateNoWindow = true,
-                        RedirectStandardError = true,
+                        RedirectStandardError = false,
                         RedirectStandardInput = true
                     }
                 };
