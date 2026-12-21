@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Interop;
@@ -19,7 +20,14 @@ public partial class MainWindow : Window
     private WaveFileWriter? systemWriter;
     private WaveInEvent? micCapture;
     private WaveFileWriter? micWriter;
+    private readonly List<MicDeviceItem> micDevices = new();
     private Process? ffmpeg;
+    private readonly StringBuilder ffmpegErrorLog = new();
+    private readonly object ffmpegLogLock = new();
+    private string? ffmpegLogPath;
+    private TaskCompletionSource? ffmpegExitSignal;
+    private bool ffmpegExpectedExit;
+    private volatile bool stopping;
     private readonly DispatcherTimer timer;
     private readonly Stopwatch clock = new();
     private string? tempVideo, tempSystemAudio, tempMicAudio, tempFinal;
@@ -31,6 +39,7 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent(); Directory.CreateDirectory(TempDir); CleanupOldFiles(); RefreshWindows();
+        RefreshMicrophoneDevices();
         UpdateScreenOptionState();
         timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
         timer.Tick += (_, _) => DurationText.Text = clock.Elapsed.ToString(@"hh\:mm\:ss"); timer.Start();
@@ -117,30 +126,52 @@ public partial class MainWindow : Window
                 string codec = ((ComboBoxItem)CodecCombo.SelectedItem!).Tag!.ToString()!;
                 string quality = SelectedInt(QualityCombo, 23).ToString();
                 var args = BuildFfmpegArgs(fps, codec, quality);
+                lock (ffmpegLogLock) ffmpegErrorLog.Clear();
+                ffmpegExpectedExit = false;
+                ffmpegLogPath = Path.Combine(TempDir, $"{id}_ffmpeg.log");
                 ffmpeg = new Process
                 {
                     StartInfo = new ProcessStartInfo(FfmpegPath, args)
                     {
                         UseShellExecute = false,
                         CreateNoWindow = true,
-                        RedirectStandardError = false,
+                        RedirectStandardError = true,
                         RedirectStandardInput = true
-                    }
+                    },
+                    EnableRaisingEvents = true
+                };
+                ffmpeg.ErrorDataReceived += (_, e) =>
+                {
+                    if (e.Data is null) return;
+                    lock (ffmpegLogLock) ffmpegErrorLog.AppendLine(e.Data);
+                    try { File.AppendAllText(ffmpegLogPath!, e.Data + Environment.NewLine); } catch { }
+                };
+                ffmpegExitSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                ffmpeg.Exited += (_, _) =>
+                {
+                    ffmpegExitSignal?.TrySetResult();
+                    if (!ffmpegExpectedExit) OnFfmpegUnexpectedExit();
                 };
                 ffmpeg.Start();
+                ffmpeg.BeginErrorReadLine();
             }
 
             // Audio capture is independent from screen capture. No FFmpeg video process is
             // created for audio-only sessions.
             if (captureSystem) StartSystemAudio();
-            // Microphone capture is opt-in only. No microphone object is created unless checked.
-            if (captureMic) StartMicrophone();
+            // Microphone capture is opt-in only. A microphone failure must not abort
+            // screen or system-audio recording, so it is handled independently.
+            bool micActive = false;
+            if (captureMic) micActive = TryStartMicrophone();
+            captureMic = micActive;
 
             recording = true;
             clock.Restart();
             StartButton.IsEnabled = false;
             StopButton.IsEnabled = true;
             ScreenCheck.IsEnabled = false;
+            MicOptions.IsEnabled = false;
+            RefreshMicButton.IsEnabled = false;
             UpdateScreenOptionState();
             StatusText.Text = "录制中";
             StatusDetail.Text = captureScreen
@@ -206,47 +237,215 @@ public partial class MainWindow : Window
         return EnumDisplaySettings(null, -1, ref dm) && dm.dmDisplayFrequency > 1 ? dm.dmDisplayFrequency : 60;
     }
 
+    private async void OnFfmpegUnexpectedExit()
+    {
+        // FFmpeg 的 Exited 事件在非 UI 线程触发，先切回 UI 线程再操作控件
+        if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(OnFfmpegUnexpectedExit); return; }
+
+        // 正常停止会先把 ffmpegExpectedExit 置 true，据此区分正常/异常退出，避免误报
+        if (ffmpegExpectedExit || stopping) return;
+        if (Interlocked.Exchange(ref stopping, true)) return;
+
+        int exitCode = -1;
+        try { if (ffmpeg != null && ffmpeg.HasExited) exitCode = ffmpeg.ExitCode; } catch { }
+        string reason = ExtractFfmpegErrorReason();
+
+        try
+        {
+            // 释放采集进程，但保留临时文件（不合成、不删除）
+            await StopCaptureAsync(keep: false, preserveTempFiles: true, fromCrash: true);
+
+            StatusText.Text = "录制失败";
+            StatusDetail.Text = $"FFmpeg 意外退出（代码 {exitCode}）";
+            PerformanceText.Text = "编码进程中断，录制已停止。";
+            FileText.Text = "已保留临时文件与日志：" + (ffmpegLogPath ?? "无日志文件");
+
+            string message = "录制过程中 FFmpeg 意外退出，录制已停止。\n\n" +
+                (string.IsNullOrWhiteSpace(reason) ? $"退出代码：{exitCode}" : reason) +
+                "\n\n已产生的临时文件与日志已保留，未删除。";
+            try { MessageBox.Show(this, message, "录制中断", MessageBoxButton.OK, MessageBoxImage.Error); } catch { }
+        }
+        finally
+        {
+            Interlocked.Exchange(ref stopping, false);
+        }
+    }
+
+    private string ExtractFfmpegErrorReason()
+    {
+        string log;
+        lock (ffmpegLogLock) log = ffmpegErrorLog.ToString();
+        if (string.IsNullOrWhiteSpace(log)) return string.Empty;
+
+        // FFmpeg 的致命错误通常在末尾，抓取包含 error 关键字的最后若干行
+        var lines = log.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+        var errors = lines.Where(l => l.Contains("error", StringComparison.OrdinalIgnoreCase) ||
+                                      l.Contains("failed", StringComparison.OrdinalIgnoreCase) ||
+                                      l.Contains("invalid", StringComparison.OrdinalIgnoreCase) ||
+                                      l.Contains("cannot", StringComparison.OrdinalIgnoreCase)).ToList();
+        var source = errors.Count > 0 ? errors : lines;
+        var tail = source.TakeLast(5);
+        return string.Join("\n", tail);
+    }
+
     private void StartSystemAudio()
     {
         systemCapture = new WasapiLoopbackCapture(); systemWriter = new WaveFileWriter(tempSystemAudio!, systemCapture.WaveFormat);
         systemCapture.DataAvailable += (_, e) => { try { systemWriter?.Write(e.Buffer, 0, e.BytesRecorded); } catch { } };
         systemCapture.StartRecording();
     }
-    private void StartMicrophone()
+    private sealed record MicDeviceItem(int Number, string Name)
     {
-        micCapture = new WaveInEvent { DeviceNumber = 0, WaveFormat = new WaveFormat(48000, 16, 2), BufferMilliseconds = 100 };
-        micWriter = new WaveFileWriter(tempMicAudio!, micCapture.WaveFormat);
-        micCapture.DataAvailable += (_, e) => { try { micWriter?.Write(e.Buffer, 0, e.BytesRecorded); } catch { } };
-        micCapture.StartRecording();
+        public override string ToString() => Name;
+    }
+
+    private void RefreshMicrophoneDevices()
+    {
+        micDevices.Clear();
+        try
+        {
+            int count = WaveInEvent.DeviceCount;
+            for (int i = 0; i < count; i++)
+            {
+                var caps = WaveInEvent.GetCapabilities(i);
+                micDevices.Add(new MicDeviceItem(i, string.IsNullOrWhiteSpace(caps.ProductName) ? $"麦克风 {i}" : caps.ProductName));
+            }
+        }
+        catch (Exception ex)
+        {
+            MicHint.Text = "无法枚举麦克风设备：" + ex.Message;
+        }
+
+        MicCombo.ItemsSource = null;
+        MicCombo.ItemsSource = micDevices;
+
+        // 默认选择 Windows 默认输入设备（通过 MMDeviceEnumerator 获取默认设备名后匹配）
+        int defaultIndex = -1;
+        try
+        {
+            using var enumerator = new MMDeviceEnumerator();
+            var endpoint = enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Communications);
+            string? name = endpoint?.FriendlyName;
+            if (!string.IsNullOrWhiteSpace(name))
+                defaultIndex = micDevices.FindIndex(d => d.Name.Contains(name, StringComparison.OrdinalIgnoreCase) ||
+                                                         name.Contains(d.Name, StringComparison.OrdinalIgnoreCase));
+            endpoint?.Dispose();
+        }
+        catch { }
+
+        if (micDevices.Count > 0)
+            MicCombo.SelectedIndex = defaultIndex >= 0 ? defaultIndex : 0;
+        else
+            MicHint.Text = "未检测到可用的麦克风输入设备。";
+    }
+
+    private void RefreshMicButton_Click(object sender, RoutedEventArgs e) => RefreshMicrophoneDevices();
+
+    private void MicrophoneCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        bool on = MicrophoneCheck.IsChecked == true && !recording;
+        MicOptions.IsEnabled = on;
+    }
+
+    private bool TryStartMicrophone()
+    {
+        if (MicCombo.SelectedItem is not MicDeviceItem device)
+        {
+            MessageBox.Show(this, "请先选择麦克风输入设备，或点击“刷新”重新枚举设备。", "麦克风不可用", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
+        }
+
+        // 不假定所有麦克风都支持 48kHz 双声道：按优先级尝试多种常见格式，
+        // 用驱动是否接受来决定，失败则自动降级（需求 6、7）
+        var candidates = new[]
+        {
+            new WaveFormat(48000, 16, 2),
+            new WaveFormat(44100, 16, 2),
+            new WaveFormat(48000, 16, 1),
+            new WaveFormat(44100, 16, 1),
+            new WaveFormat(16000, 16, 1),
+            new WaveFormat(8000, 16, 1)
+        };
+
+        Exception? lastError = null;
+        foreach (var fmt in candidates)
+        {
+            WaveInEvent? capture = null;
+            WaveFileWriter? writer = null;
+            try
+            {
+                capture = new WaveInEvent { DeviceNumber = device.Number, BufferMilliseconds = 100, WaveFormat = fmt };
+                writer = new WaveFileWriter(tempMicAudio!, fmt);
+                capture.DataAvailable += (_, e) => { try { writer.Write(e.Buffer, 0, e.BytesRecorded); } catch { } };
+                capture.RecordingStopped += (_, e) =>
+                {
+                    if (e.Exception != null)
+                        Dispatcher.BeginInvoke(() => MicHint.Text = "麦克风采集中断：" + e.Exception.Message);
+                };
+                capture.StartRecording(); // 真正打开设备，格式不支持会在此抛异常
+
+                micCapture = capture;
+                micWriter = writer;
+                MicHint.Text = $"麦克风：{device.Name} · {fmt.SampleRate} Hz / {fmt.Channels} 声道 · {fmt.BitsPerSample}-bit";
+                return true;
+            }
+            catch (Exception ex)
+            {
+                lastError = ex;
+                capture?.Dispose(); // 清理占用，尝试下一个格式
+                writer?.Dispose();
+            }
+        }
+
+        // 设备不存在、被占用、被拔出或所有格式都不支持：明确提示，但不影响系统音频/屏幕录制
+        micCapture = null;
+        micWriter = null;
+        string detail = lastError?.Message ?? "未知错误";
+        MicHint.Text = "麦克风初始化失败：" + detail;
+        MessageBox.Show(this,
+            $"无法启动麦克风「{device.Name}」：{detail}\n\n系统声音与屏幕录制不受影响，可继续录制；或换一个输入设备后重试。",
+            "麦克风初始化失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+        return false;
     }
 
     private async void StopButton_Click(object sender, RoutedEventArgs e) => await StopCaptureAsync(true);
-    private async Task StopCaptureAsync(bool keep)
+    private async Task StopCaptureAsync(bool keep, bool preserveTempFiles = false, bool fromCrash = false)
     {
+        // 重入保护：异常退出与用户点停止可能同时触发，只允许一个清理流程执行
+        // 崩溃路径已由 OnFfmpegUnexpectedExit 置位 stopping，这里放行
+        if (stopping && !fromCrash) return;
         if (!recording && ffmpeg == null && systemCapture == null && micCapture == null) return;
-
+        if (!fromCrash) Interlocked.Exchange(ref stopping, true);
+        try
+        {
         recording = false;
         clock.Stop();
         StopButton.IsEnabled = false;
         ScreenCheck.IsEnabled = true;
+        RefreshMicButton.IsEnabled = true;
+        MicOptions.IsEnabled = MicrophoneCheck.IsChecked == true;
         UpdateScreenOptionState();
-        StatusText.Text = "正在结束";
+        if (!fromCrash) StatusText.Text = "正在结束";
 
         if (ffmpeg != null)
         {
+            // 正常停止：先置标志，避免 Exited 事件被误判为异常退出
+            ffmpegExpectedExit = true;
             try
             {
                 if (!ffmpeg.HasExited)
                 {
-                    ffmpeg.StandardInput.WriteLine("q");
-                    ffmpeg.StandardInput.Flush();
+                    try { ffmpeg.StandardInput.WriteLine("q"); ffmpeg.StandardInput.Flush(); } catch { }
                     await ffmpeg.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(30));
                 }
+                // 等待 Exited 事件完成处理，确保资源引用稳定
+                if (ffmpegExitSignal != null) await ffmpegExitSignal.Task.WaitAsync(TimeSpan.FromSeconds(5));
             }
             catch
             {
                 try { ffmpeg.Kill(true); } catch { }
             }
+            // stderr 已由 ErrorDataReceived 实时收集，无需再读取
             ffmpeg.Dispose();
             ffmpeg = null;
         }
@@ -295,7 +494,7 @@ public partial class MainWindow : Window
 
                     string map;
                     if (hasSys && hasMic)
-                        map = "-filter_complex \"[1:a][2:a]amix=inputs=2:duration=longest:dropout_transition=2[a]\" -map 0:v -map \"[a]\"";
+                        map = "-filter_complex \"[1:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a1];[2:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a2];[a1][a2]amix=inputs=2:duration=longest:dropout_transition=2[a]\" -map 0:v -map \"[a]\"";
                     else if (hasSys)
                         map = "-map 0:v -map 1:a";
                     else if (hasMic)
@@ -328,7 +527,7 @@ public partial class MainWindow : Window
                     if (hasSys && hasMic)
                     {
                         string mixArgs = "-hide_banner -y -i " + Q(tempSystemAudio!) + " -i " + Q(tempMicAudio!) +
-                            " -filter_complex \"[0:a][1:a]amix=inputs=2:duration=longest:dropout_transition=2[a]\" -map \"[a]\" -c:a pcm_s16le " + Q(tempFinal!);
+                            " -filter_complex \"[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a0];[1:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[a1];[a0][a1]amix=inputs=2:duration=longest:dropout_transition=2[a]\" -map \"[a]\" -c:a pcm_s16le " + Q(tempFinal!);
 
                         using var mix = new Process
                         {
@@ -376,15 +575,29 @@ public partial class MainWindow : Window
         }
         else
         {
-            DeleteTemp();
-            StartButton.IsEnabled = true;
-            StatusText.Text = "待机";
+            // 崩溃中断时保留临时文件与日志，供用户排查；不要误删数据
+            if (preserveTempFiles)
+            {
+                StartButton.IsEnabled = true;
+            }
+            else
+            {
+                DeleteTemp();
+                StartButton.IsEnabled = true;
+                StatusText.Text = "待机";
+            }
         }
 
         if (closingAfterStop)
         {
             closingAfterStop = false;
             Close();
+        }
+        }
+        finally
+        {
+            // 正常停止流程结束后释放重入锁；崩溃路径由 OnFfmpegUnexpectedExit 释放
+            if (!fromCrash) Interlocked.Exchange(ref stopping, false);
         }
     }
     private static string Q(string s) => "\"" + s.Replace("\"", "\\\"") + "\"";
