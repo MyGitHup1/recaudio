@@ -27,7 +27,7 @@ public partial class MainWindow : Window
     private string? ffmpegLogPath;
     private TaskCompletionSource? ffmpegExitSignal;
     private bool ffmpegExpectedExit;
-    private volatile bool stopping;
+    private int stopping; // 0=空闲, 1=停止流程进行中（Interlocked 原子访问）
     private readonly DispatcherTimer timer;
     private readonly Stopwatch clock = new();
     private string? tempVideo, tempSystemAudio, tempMicAudio, tempFinal;
@@ -243,8 +243,8 @@ public partial class MainWindow : Window
         if (!Dispatcher.CheckAccess()) { Dispatcher.BeginInvoke(OnFfmpegUnexpectedExit); return; }
 
         // 正常停止会先把 ffmpegExpectedExit 置 true，据此区分正常/异常退出，避免误报
-        if (ffmpegExpectedExit || stopping) return;
-        if (Interlocked.Exchange(ref stopping, true)) return;
+        if (ffmpegExpectedExit || stopping != 0) return;
+        if (Interlocked.Exchange(ref stopping, 1) != 0) return;
 
         int exitCode = -1;
         try { if (ffmpeg != null && ffmpeg.HasExited) exitCode = ffmpeg.ExitCode; } catch { }
@@ -267,7 +267,7 @@ public partial class MainWindow : Window
         }
         finally
         {
-            Interlocked.Exchange(ref stopping, false);
+            Interlocked.Exchange(ref stopping, 0);
         }
     }
 
@@ -283,7 +283,7 @@ public partial class MainWindow : Window
                                       l.Contains("failed", StringComparison.OrdinalIgnoreCase) ||
                                       l.Contains("invalid", StringComparison.OrdinalIgnoreCase) ||
                                       l.Contains("cannot", StringComparison.OrdinalIgnoreCase)).ToList();
-        var source = errors.Count > 0 ? errors : lines;
+        IEnumerable<string> source = errors.Count > 0 ? errors : lines;
         var tail = source.TakeLast(5);
         return string.Join("\n", tail);
     }
@@ -413,9 +413,9 @@ public partial class MainWindow : Window
     {
         // 重入保护：异常退出与用户点停止可能同时触发，只允许一个清理流程执行
         // 崩溃路径已由 OnFfmpegUnexpectedExit 置位 stopping，这里放行
-        if (stopping && !fromCrash) return;
+        if (stopping != 0 && !fromCrash) return;
         if (!recording && ffmpeg == null && systemCapture == null && micCapture == null) return;
-        if (!fromCrash) Interlocked.Exchange(ref stopping, true);
+        if (!fromCrash) Interlocked.Exchange(ref stopping, 1);
         try
         {
         recording = false;
@@ -563,7 +563,7 @@ public partial class MainWindow : Window
                 FileText.Text = $"录制完成：{new FileInfo(tempFinal!).Length / 1024d / 1024d:0.0} MB · 尚未保存";
                 StatusText.Text = "待保存";
                 PreviewButton.IsEnabled = SaveButton.IsEnabled = DeleteButton.IsEnabled = true;
-                SaveButton.Content = Path.GetExtension(tempFinal).Equals(".mp4", StringComparison.OrdinalIgnoreCase) ? "保存录屏..." : "保存音频...";
+                SaveButton.Content = Path.GetExtension(tempFinal!).Equals(".mp4", StringComparison.OrdinalIgnoreCase) ? "保存录屏..." : "保存音频...";
                 StartButton.IsEnabled = false;
             }
             catch (Exception ex)
@@ -597,7 +597,7 @@ public partial class MainWindow : Window
         finally
         {
             // 正常停止流程结束后释放重入锁；崩溃路径由 OnFfmpegUnexpectedExit 释放
-            if (!fromCrash) Interlocked.Exchange(ref stopping, false);
+            if (!fromCrash) Interlocked.Exchange(ref stopping, 0);
         }
     }
     private static string Q(string s) => "\"" + s.Replace("\"", "\\\"") + "\"";
