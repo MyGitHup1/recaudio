@@ -260,8 +260,10 @@
                                AllowsTransparency="True" Focusable="False" PopupAnimation="Fade">
                             <Border Background="White" BorderBrush="#D7E8F2" BorderThickness="1"
                                     CornerRadius="8" Padding="5" MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}"
-                                    Effect="{x:Null}">
-                                <Border.Effect><DropShadowEffect Color="#A8C8DC" BlurRadius="14" ShadowDepth="2" Opacity="0.16"/></Border.Effect>>
+                                    >
+                                <Border.Effect>
+                                    <DropShadowEffect Color="#A8C8DC" BlurRadius="14" ShadowDepth="2" Opacity="0.16"/>
+                                </Border.Effect>
                                 <ScrollViewer CanContentScroll="True" MaxHeight="280">
                                     <ItemsPresenter/>
                                 </ScrollViewer>
