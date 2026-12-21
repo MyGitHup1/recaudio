@@ -1,14 +1,19 @@
 # SystemAudioRecorder
 
-Windows 10/11 system audio recorder. C# / .NET 8 WPF / NAudio / WASAPI Loopback.
+Windows 10/11 system playback audio recorder. Uses WASAPI Loopback and writes WAV/PCM 16-bit audio.
 
-## No local development environment required
-Upload the contents of this folder to a GitHub repository. The included workflow `.github/workflows/build.yml` automatically builds on pushes to `main` or `master`. You can also manually run it from **Actions → Build Windows EXE → Run workflow**.
+## Features
+- Captures the default Windows playback device.
+- Start recording immediately; no Save As dialog before recording.
+- Records to `%LOCALAPPDATA%\\SystemAudioRecorder\\Temp` while in progress.
+- After stopping, preview with the system's default WAV player, save to a chosen location, or delete.
+- If the app is closed with an unsaved recording, it asks whether to save, discard, or cancel.
+- Temporary WAV files older than 7 days are cleaned up on startup.
 
-When the run succeeds, open the workflow run and download the artifact named `SystemAudioRecorder-Windows-x64`. Extract the ZIP and run `SystemAudioRecorder.exe`.
+## Build without a local development environment
+1. Upload the contents of this ZIP to the root of a GitHub repository (not the ZIP file itself).
+2. Ensure `.github/workflows/build.yml` is present in the repository's default branch.
+3. Open the repository's Actions tab and run **Build Windows EXE** (or push a commit to `main`/`master`).
+4. Download the `SystemAudioRecorder-Windows-x64` artifact from the completed workflow run.
 
-## Local development (optional)
-Requires .NET 8 SDK and Windows. Open `SystemAudioRecorder.sln` in Visual Studio 2022 or run `dotnet run`.
-
-## Audio behavior
-Captures the default Windows playback endpoint using WASAPI loopback. Writes WAV PCM 16-bit. The captured stream may already have undergone Windows audio-engine mixing, volume changes, or effects; PCM means the saved file is not further lossy-compressed, not that it is guaranteed bit-identical to the original application's pre-mix samples.
+The artifact is a self-contained Windows x64 publish. This source package has not been compiled or tested on the user's machine; GitHub Actions performs the Windows build.
