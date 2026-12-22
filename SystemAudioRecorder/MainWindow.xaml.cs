@@ -98,6 +98,10 @@ public partial class MainWindow : Window
 
     [DllImport("user32.dll", SetLastError = true)] private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
     [DllImport("user32.dll", SetLastError = true)] private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
+    [StructLayout(LayoutKind.Sequential)] private struct WinRect { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool GetWindowRect(IntPtr hWnd, out WinRect lpRect);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hWnd);
 
     private void ScreenCheck_Changed(object sender, RoutedEventArgs e)
     {
@@ -124,11 +128,47 @@ public partial class MainWindow : Window
 
     private void RefreshWindows()
     {
-        var list = Process.GetProcesses().Select(p => { try { return new WindowItem(p.MainWindowHandle, p.MainWindowTitle); } catch { return null; } })
-            .Where(x => x != null && x.Handle != IntPtr.Zero && !string.IsNullOrWhiteSpace(x.Title)).OrderBy(x => x!.Title).ToList();
-        WindowCombo.ItemsSource = list; if (list.Count > 0) WindowCombo.SelectedIndex = 0;
+        // 过滤掉托盘小窗（如 FlClash 144x19）、不可见窗口和极小窗口，
+        // 否则 NVENC 会因尺寸低于最小要求报 -22；同时减少无意义的候选。
+        var list = new List<WindowItem>();
+        foreach (var p in Process.GetProcesses())
+        {
+            try
+            {
+                var h = p.MainWindowHandle;
+                string title = p.MainWindowTitle;
+                if (h == IntPtr.Zero || string.IsNullOrWhiteSpace(title)) continue;
+                if (!IsWindowVisible(h) || IsIconic(h)) continue;
+                if (!GetWindowRect(h, out var r)) continue;
+                if (r.Right - r.Left < 200 || r.Bottom - r.Top < 150) continue;
+                list.Add(new WindowItem(h, title));
+            }
+            catch { }
+        }
+        WindowCombo.ItemsSource = list.OrderBy(x => x.Title).ToList();
+        if (list.Count > 0) WindowCombo.SelectedIndex = 0;
     }
     private sealed record WindowItem(IntPtr Handle, string Title) { public override string ToString() => Title; }
+
+    // 取窗口当前屏幕矩形，裁剪到虚拟屏幕并保证宽高为偶数（yuv420p / NVENC 要求）。
+    // 用坐标 + desktop 采集替代 -i title="..."，同时避开中文标题编码 bug 与 GDI 抓不到硬件加速窗口的白屏问题。
+    private bool TryGetWindowCaptureRect(IntPtr handle, out int x, out int y, out int w, out int h)
+    {
+        x = y = w = h = 0;
+        if (!GetWindowRect(handle, out var r)) return false;
+        int vx = (int)SystemParameters.VirtualScreenLeft;
+        int vy = (int)SystemParameters.VirtualScreenTop;
+        int vr = vx + (int)SystemParameters.VirtualScreenWidth;
+        int vb = vy + (int)SystemParameters.VirtualScreenHeight;
+        int left = Math.Max(r.Left, vx);
+        int top = Math.Max(r.Top, vy);
+        int right = Math.Min(r.Right, vr);
+        int bottom = Math.Min(r.Bottom, vb);
+        w = (right - left) & ~1; // 向下取偶数
+        h = (bottom - top) & ~1;
+        x = left; y = top;
+        return w >= 200 && h >= 150;
+    }
 
     private void SelectRegionButton_Click(object sender, RoutedEventArgs e)
     {
@@ -294,7 +334,11 @@ public partial class MainWindow : Window
         if (WindowRadio.IsChecked == true)
         {
             var w = (WindowItem)WindowCombo.SelectedItem!;
-            a.Append($"-f gdigrab -framerate {fps} -draw_mouse 1 -i title=\"{Escape(w.Title)}\" ");
+            if (!TryGetWindowCaptureRect(w.Handle, out int wx, out int wy, out int ww, out int wh))
+                throw new InvalidOperationException("目标窗口尺寸过小或已最小化，无法录制。请恢复窗口后重试，或改用「整个屏幕 / 框选区域」。");
+            // 用 desktop 区域采集：能抓到 GPU 加速窗口（抖音/QQ 等），且不受中文标题编码影响。
+            // 代价是需保持目标窗口在前台、不被遮挡；被遮挡或被其它窗口覆盖时会录到遮挡内容。
+            a.Append($"-f gdigrab -framerate {fps} -draw_mouse 1 -offset_x {wx} -offset_y {wy} -video_size {ww}x{wh} -i desktop ");
         }
         else if (RegionRadio.IsChecked == true)
             a.Append($"-f gdigrab -framerate {fps} -draw_mouse 1 -offset_x {regionX} -offset_y {regionY} -video_size {regionW}x{regionH} -i desktop ");
