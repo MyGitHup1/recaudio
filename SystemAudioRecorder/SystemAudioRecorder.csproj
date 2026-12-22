@@ -8,6 +8,7 @@
     <AssemblyName>SystemAudioRecorder</AssemblyName>
     <RootNamespace>SystemAudioRecorder</RootNamespace>
     <ApplicationIcon>app.ico</ApplicationIcon>
+    <InvariantGlobalization>true</InvariantGlobalization>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="NAudio" Version="2.2.1" />

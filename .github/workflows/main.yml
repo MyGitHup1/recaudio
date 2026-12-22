@@ -20,17 +20,87 @@ jobs:
         with:
           dotnet-version: 8.0.x
 
-      - name: Download FFmpeg for Windows
+      # 定制编译仅含本项目所需模块的精简 FFmpeg（约 13MB，替代 80MB 的 gyan 完整版）
+      # 用到：gdigrab 采集、libx264/h264_nvenc/hevc_nvenc/aac/pcm_s16le 编码、
+      #       aresample/aformat/amix 混音滤镜、wav/mov 解复用、mp4/wav 复用
+      - name: Setup MSYS2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            git
+            make
+            diffutils
+            nasm
+            pkgconf
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-libx264
+
+      - name: Build minimal FFmpeg
+        shell: msys2 {0}
+        run: |
+          set -e
+          git clone --depth 1 https://git.videolan.org/git/ffmpeg/nv-codec-headers.git
+          make -C nv-codec-headers install PREFIX=/mingw64
+          git clone --depth 1 --branch n7.1.1 https://github.com/FFmpeg/FFmpeg.git ffmpeg-src
+          cd ffmpeg-src
+          ./configure \
+            --arch=x86_64 \
+            --enable-gpl \
+            --enable-version3 \
+            --enable-static \
+            --disable-shared \
+            --disable-autodetect \
+            --disable-w32threads \
+            --disable-doc \
+            --disable-ffplay \
+            --disable-ffprobe \
+            --disable-network \
+            --disable-postproc \
+            --disable-everything \
+            --enable-ffmpeg \
+            --enable-libx264 \
+            --enable-ffnvcodec \
+            --enable-nvenc \
+            --enable-swscale \
+            --enable-swresample \
+            --extra-ldflags="-static -static-libgcc -static-libstdc++ -lwinmm" \
+            --pkg-config-flags="--static" \
+            --enable-indev=gdigrab \
+            --enable-protocol=file,pipe \
+            --enable-demuxer=wav,mov \
+            --enable-muxer=mp4,wav \
+            --enable-decoder=pcm_s16le,pcm_f32le,pcm_s24le \
+            --enable-encoder=libx264,h264_nvenc,hevc_nvenc,aac,pcm_s16le \
+            --enable-parser=h264,hevc,aac \
+            --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,aac_adtstoasc,extract_extradata \
+            --enable-filter=aresample,aformat,amix,format,anull
+          make -j$(nproc)
+          cp ffmpeg.exe ../SystemAudioRecorder/ffmpeg.exe
+
+      - name: Verify minimal FFmpeg capabilities
         shell: pwsh
         run: |
-          Invoke-WebRequest -Uri "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip" -OutFile ffmpeg.zip
-          Expand-Archive -Path ffmpeg.zip -DestinationPath ffmpeg-extracted -Force
-          $ffmpeg = Get-ChildItem -Path ffmpeg-extracted -Filter ffmpeg.exe -Recurse | Select-Object -First 1
-          if (-not $ffmpeg) { throw "ffmpeg.exe was not found in the downloaded archive." }
-          Copy-Item $ffmpeg.FullName .\SystemAudioRecorder\ffmpeg.exe -Force
+          $ff = ".\SystemAudioRecorder\ffmpeg.exe"
+          if (-not (Test-Path $ff)) { throw "minimal ffmpeg.exe was not produced." }
+          $dev = (& $ff -hide_banner -devices 2>&1 | Out-String)
+          $enc = (& $ff -hide_banner -encoders 2>&1 | Out-String)
+          $flt = (& $ff -hide_banner -filters 2>&1 | Out-String)
+          $dem = (& $ff -hide_banner -demuxers 2>&1 | Out-String)
+          $mux = (& $ff -hide_banner -muxers 2>&1 | Out-String)
+          foreach ($k in @("gdigrab")) { if ($dev -notmatch "\b$k\b") { throw "Missing device: $k" } }
+          foreach ($k in @("libx264","h264_nvenc","hevc_nvenc","aac","pcm_s16le")) { if ($enc -notmatch "\b$k\b") { throw "Missing encoder: $k" } }
+          foreach ($k in @("amix","aresample","aformat")) { if ($flt -notmatch "\b$k\b") { throw "Missing filter: $k" } }
+          foreach ($k in @("wav","mov")) { if ($dem -notmatch "\b$k\b") { throw "Missing demuxer: $k" } }
+          foreach ($k in @("mp4","wav")) { if ($mux -notmatch "\b$k\b") { throw "Missing muxer: $k" } }
+          Write-Host "Minimal FFmpeg capability check passed."
+          Get-Item $ff | Select-Object Name, Length
 
+      # 去掉 PublishSingleFile / IncludeNativeLibrariesForSelfExtract：
+      # 不再每次启动把原生 DLL 解压到临时目录，启动从数秒降到 <1 秒
       - name: Publish self-contained Windows x64 app
-        run: dotnet publish .\SystemAudioRecorder\SystemAudioRecorder.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false -o .\publish
+        run: dotnet publish .\SystemAudioRecorder\SystemAudioRecorder.csproj -c Release -r win-x64 --self-contained true -p:DebugType=None -p:DebugSymbols=false -o .\publish
 
       - name: Verify and stage FFmpeg beside the application
         shell: pwsh
@@ -55,7 +125,7 @@ jobs:
           if (-not (Test-Path "$verify\ffmpeg.exe")) { throw "Release archive does not contain ffmpeg.exe." }
           if (-not (Test-Path "$verify\SystemAudioRecorder.exe")) { throw "Release archive does not contain SystemAudioRecorder.exe." }
           Write-Host "Release archive verified successfully."
-          Get-ChildItem $verify | Select-Object Name, Length
+          Get-Item .\SystemRecorder-Windows-x64.zip | Select-Object Name, Length
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
