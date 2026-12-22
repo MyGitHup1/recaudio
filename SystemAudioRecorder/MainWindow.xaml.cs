@@ -33,6 +33,7 @@ public partial class MainWindow : Window
     private string? tempVideo, tempSystemAudio, tempMicAudio, tempFinal;
     private bool recording, closingAfterStop;
     private int regionX, regionY, regionW, regionH;
+    private RegionOverlay? regionOverlay;
     private static string TempDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SystemAudioRecorder", "Temp");
     private static string FfmpegPath => Path.Combine(AppContext.BaseDirectory, "ffmpeg.exe");
 
@@ -43,14 +44,17 @@ public partial class MainWindow : Window
         UpdateScreenOptionState();
         timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
         timer.Tick += (_, _) => DurationText.Text = clock.Elapsed.ToString(@"hh\:mm\:ss"); timer.Start();
-        WindowRadio.Checked += (_, _) => WindowCombo.IsEnabled = true;
-        FullScreenRadio.Checked += (_, _) => WindowCombo.IsEnabled = false;
-        RegionRadio.Checked += (_, _) => WindowCombo.IsEnabled = false;
+        WindowRadio.Checked += (_, _) => { WindowCombo.IsEnabled = true; HideRegionOverlay(); };
+        FullScreenRadio.Checked += (_, _) => { WindowCombo.IsEnabled = false; HideRegionOverlay(); };
+        RegionRadio.Checked += (_, _) => { WindowCombo.IsEnabled = false; ShowRegionOverlay(); };
     }
 
     private void ScreenCheck_Changed(object sender, RoutedEventArgs e)
     {
         if (IsInitialized) UpdateScreenOptionState();
+        // 取消录屏时边框没有意义，隐藏；重新勾选且处于框选模式时恢复
+        if (ScreenCheck.IsChecked == true) ShowRegionOverlay();
+        else HideRegionOverlay();
     }
 
     private void UpdateScreenOptionState()
@@ -76,7 +80,29 @@ public partial class MainWindow : Window
     private void SelectRegionButton_Click(object sender, RoutedEventArgs e)
     {
         var picker = new RegionPicker();
-        if (picker.ShowDialog() == true) { regionX = picker.LeftPx; regionY = picker.TopPx; regionW = picker.WidthPx; regionH = picker.HeightPx; RegionText.Text = $"区域：X={regionX}, Y={regionY}, {regionW} × {regionH}"; RegionRadio.IsChecked = true; }
+        if (picker.ShowDialog() == true) { regionX = picker.LeftPx; regionY = picker.TopPx; regionW = picker.WidthPx; regionH = picker.HeightPx; RegionText.Text = $"区域：X={regionX}, Y={regionY}, {regionW} × {regionH}"; RegionRadio.IsChecked = true; ShowRegionOverlay(); }
+    }
+
+    // 选区确定后显示常驻边框：选区未取消、以及录制期间都保持可见。
+    // regionX/Y/W/H 是物理像素，WPF 窗口用 DIP，需按当前显示器 DPI 换算回去。
+    private void ShowRegionOverlay()
+    {
+        if (RegionRadio.IsChecked != true || regionW <= 0 || regionH <= 0) return;
+        double scale = VisualTreeHelper.GetDpi(this).DpiScaleX;
+        if (scale <= 0) scale = 1;
+        double x = regionX / scale, y = regionY / scale, w = regionW / scale, h = regionH / scale;
+        if (regionOverlay == null)
+        {
+            regionOverlay = new RegionOverlay();
+            regionOverlay.Show();
+        }
+        regionOverlay.Place(x, y, w, h);
+    }
+
+    private void HideRegionOverlay()
+    {
+        regionOverlay?.Close();
+        regionOverlay = null;
     }
 
     private async void StartButton_Click(object sender, RoutedEventArgs e)
@@ -634,7 +660,58 @@ public partial class MainWindow : Window
     {
         if (recording) { e.Cancel = true; if (MessageBox.Show(this, "正在录制，是否停止并关闭？", "确认", MessageBoxButton.YesNo) == MessageBoxResult.Yes) { closingAfterStop = true; await StopCaptureAsync(true); } return; }
         if (tempFinal != null && File.Exists(tempFinal)) { var r = MessageBox.Show(this, "有未保存的视频。选择“是”保存，“否”删除，“取消”返回。", "未保存视频", MessageBoxButton.YesNoCancel); if (r == MessageBoxResult.Cancel) { e.Cancel = true; return; } if (r == MessageBoxResult.Yes) { SaveButton_Click(this, new RoutedEventArgs()); if (tempFinal != null) { e.Cancel = true; return; } } else DeleteTemp(); }
+        HideRegionOverlay();
         base.OnClosing(e);
+    }
+}
+
+// 选区确定后常驻的边框窗口：置顶、透明、鼠标穿透，标示当前录制区域。
+internal sealed class RegionOverlay : Window
+{
+    private const int WDA_EXCLUDEFROMCAPTURE = 0x11; // 尽力让屏幕捕获忽略本窗口，避免边框被录进视频
+    private const int GWL_EXSTYLE = -20;
+    private const int WS_EX_TRANSPARENT = 0x20;
+
+    [DllImport("user32.dll")] private static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
+    [DllImport("user32.dll")] private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+    [DllImport("user32.dll")] private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+
+    public RegionOverlay()
+    {
+        WindowStyle = WindowStyle.None;
+        AllowsTransparency = true;
+        Background = Brushes.Transparent;
+        Topmost = true;
+        ShowInTaskbar = false;
+        IsHitTestVisible = false;
+        Focusable = false;
+        ResizeMode = ResizeMode.NoResize;
+
+        var box = new System.Windows.Shapes.Rectangle
+        {
+            Stroke = new SolidColorBrush(Color.FromArgb(255, 64, 158, 255)), // #409EFF
+            StrokeThickness = 2,
+            StrokeDashArray = new DoubleCollection { 6, 4 },
+            Fill = new SolidColorBrush(Color.FromArgb(18, 64, 158, 255)),
+            RadiusX = 3,
+            RadiusY = 3,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Stretch,
+            Margin = new Thickness(1, 1, 1, 1)
+        };
+        Content = box;
+
+        SourceInitialized += (_, _) =>
+        {
+            IntPtr hwnd = new WindowInteropHelper(this).Handle;
+            try { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE); } catch { }
+            try { SetWindowLong(hwnd, GWL_EXSTYLE, GetWindowLong(hwnd, GWL_EXSTYLE) | WS_EX_TRANSPARENT); } catch { }
+        };
+    }
+
+    public void Place(double x, double y, double w, double h)
+    {
+        Left = x; Top = y; Width = w; Height = h;
     }
 }
 
