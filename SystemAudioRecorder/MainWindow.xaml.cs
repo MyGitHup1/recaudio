@@ -264,6 +264,7 @@ public partial class MainWindow : Window
             recording = true;
             clock.Restart();
             ShowRecordingIndicator();
+            ShowRegionOverlay(); // 确保每次录制期间（含再次录制同一区域）边框都在
             StartButton.Content = "● 录制中";
             StartButton.IsEnabled = false;
             StopButton.IsEnabled = true;
@@ -519,6 +520,7 @@ public partial class MainWindow : Window
         recording = false;
         clock.Stop();
         HideRecordingIndicator();
+        HideRegionOverlay(); // 录制结束自动收掉选区边框，无需手动切换模式
         StartButton.Content = "● 开始录制";
         StopButton.IsEnabled = false;
         ScreenCheck.IsEnabled = true;
