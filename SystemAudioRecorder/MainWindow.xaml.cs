@@ -47,6 +47,14 @@ public partial class MainWindow : Window
         WindowRadio.Checked += (_, _) => { WindowCombo.IsEnabled = true; HideRegionOverlay(); };
         FullScreenRadio.Checked += (_, _) => { WindowCombo.IsEnabled = false; HideRegionOverlay(); };
         RegionRadio.Checked += (_, _) => { WindowCombo.IsEnabled = false; ShowRegionOverlay(); };
+        // F9 一键切换开始/停止录制（与按钮行为一致，复用按钮的禁用与重入保护）
+        PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key != System.Windows.Input.Key.F9 || e.IsRepeat) return;
+            e.Handled = true;
+            if (recording) _ = StopCaptureAsync(true);
+            else if (StartButton.IsEnabled) StartButton_Click(this, new RoutedEventArgs());
+        };
     }
 
     private void ScreenCheck_Changed(object sender, RoutedEventArgs e)
@@ -196,6 +204,7 @@ public partial class MainWindow : Window
 
             recording = true;
             clock.Restart();
+            StartButton.Content = "● 录制中";
             StartButton.IsEnabled = false;
             StopButton.IsEnabled = true;
             ScreenCheck.IsEnabled = false;
@@ -449,6 +458,7 @@ public partial class MainWindow : Window
         {
         recording = false;
         clock.Stop();
+        StartButton.Content = "● 开始录制";
         StopButton.IsEnabled = false;
         ScreenCheck.IsEnabled = true;
         RefreshMicButton.IsEnabled = true;
