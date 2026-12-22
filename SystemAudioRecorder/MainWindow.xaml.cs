@@ -34,6 +34,7 @@ public partial class MainWindow : Window
     private bool recording, closingAfterStop;
     private int regionX, regionY, regionW, regionH;
     private RegionOverlay? regionOverlay;
+    private RecordingIndicator? recordingIndicator;
     private static string TempDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SystemAudioRecorder", "Temp");
     private static string FfmpegPath => Path.Combine(AppContext.BaseDirectory, "ffmpeg.exe");
 
@@ -43,7 +44,7 @@ public partial class MainWindow : Window
         RefreshMicrophoneDevices();
         UpdateScreenOptionState();
         timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(200) };
-        timer.Tick += (_, _) => DurationText.Text = clock.Elapsed.ToString(@"hh\:mm\:ss"); timer.Start();
+        timer.Tick += (_, _) => { string s = clock.Elapsed.ToString(@"hh\:mm\:ss"); DurationText.Text = s; recordingIndicator?.SetElapsed(s); }; timer.Start();
         WindowRadio.Checked += (_, _) => { WindowCombo.IsEnabled = true; HideRegionOverlay(); };
         FullScreenRadio.Checked += (_, _) => { WindowCombo.IsEnabled = false; HideRegionOverlay(); };
         RegionRadio.Checked += (_, _) => { WindowCombo.IsEnabled = false; ShowRegionOverlay(); };
@@ -157,6 +158,23 @@ public partial class MainWindow : Window
         regionOverlay = null;
     }
 
+    // 录制中浮标：主窗口不在前台时（F9 全局触发）也能看到录制状态与计时
+    private void ShowRecordingIndicator()
+    {
+        if (recordingIndicator == null)
+        {
+            recordingIndicator = new RecordingIndicator();
+            recordingIndicator.Show();
+        }
+        recordingIndicator.SetElapsed(clock.Elapsed.ToString(@"hh\:mm\:ss"));
+    }
+
+    private void HideRecordingIndicator()
+    {
+        recordingIndicator?.Close();
+        recordingIndicator = null;
+    }
+
     private async void StartButton_Click(object sender, RoutedEventArgs e)
     {
         if (recording) return;
@@ -245,6 +263,7 @@ public partial class MainWindow : Window
 
             recording = true;
             clock.Restart();
+            ShowRecordingIndicator();
             StartButton.Content = "● 录制中";
             StartButton.IsEnabled = false;
             StopButton.IsEnabled = true;
@@ -499,6 +518,7 @@ public partial class MainWindow : Window
         {
         recording = false;
         clock.Stop();
+        HideRecordingIndicator();
         StartButton.Content = "● 开始录制";
         StopButton.IsEnabled = false;
         ScreenCheck.IsEnabled = true;
@@ -715,11 +735,100 @@ public partial class MainWindow : Window
         if (recording) { e.Cancel = true; if (MessageBox.Show(this, "正在录制，是否停止并关闭？", "确认", MessageBoxButton.YesNo) == MessageBoxResult.Yes) { closingAfterStop = true; await StopCaptureAsync(true); } return; }
         if (tempFinal != null && File.Exists(tempFinal)) { var r = MessageBox.Show(this, "有未保存的视频。选择“是”保存，“否”删除，“取消”返回。", "未保存视频", MessageBoxButton.YesNoCancel); if (r == MessageBoxResult.Cancel) { e.Cancel = true; return; } if (r == MessageBoxResult.Yes) { SaveButton_Click(this, new RoutedEventArgs()); if (tempFinal != null) { e.Cancel = true; return; } } else DeleteTemp(); }
         HideRegionOverlay();
+        HideRecordingIndicator();
         base.OnClosing(e);
     }
 }
 
-// 选区确定后常驻的边框窗口：置顶、透明、鼠标穿透，标示当前录制区域。
+// 左上角"录制中"浮标：主窗口不在前台时（F9 全局触发）也能看到状态与计时。
+// 半透明深色胶囊 + 闪烁红点，鼠标穿透、不抢焦点、排除屏幕捕获（不录进视频）。
+internal sealed class RecordingIndicator : Window
+{
+    private const int WDA_EXCLUDEFROMCAPTURE = 0x11;
+    private const int GWL_EXSTYLE = -20;
+    private const int WS_EX_TRANSPARENT = 0x20;
+
+    [DllImport("user32.dll")] private static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
+    [DllImport("user32.dll")] private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+    [DllImport("user32.dll")] private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+
+    private readonly TextBlock elapsedText;
+
+    public RecordingIndicator()
+    {
+        WindowStyle = WindowStyle.None;
+        AllowsTransparency = true;
+        Background = Brushes.Transparent;
+        Topmost = true;
+        ShowInTaskbar = false;
+        ShowActivated = false; // 绝不抢走正在操作的程序的焦点
+        IsHitTestVisible = false;
+        Focusable = false;
+        ResizeMode = ResizeMode.NoResize;
+        SizeToContent = SizeToContent.WidthAndHeight;
+
+        // 主屏工作区左上角（避开任务栏）
+        var work = SystemParameters.WorkArea;
+        Left = work.Left + 18;
+        Top = work.Top + 18;
+
+        var dot = new System.Windows.Shapes.Ellipse
+        {
+            Width = 10, Height = 10,
+            Fill = new SolidColorBrush(Color.FromRgb(245, 108, 108)), // #F56C6C 录制红
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        var title = new TextBlock
+        {
+            Text = "录制中",
+            Foreground = Brushes.White,
+            FontSize = 12,
+            FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(7, 0, 9, 0)
+        };
+
+        elapsedText = new TextBlock
+        {
+            Text = "00:00:00",
+            Foreground = new SolidColorBrush(Color.FromRgb(220, 226, 235)),
+            FontSize = 12,
+            FontFamily = new FontFamily("Consolas"),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        row.Children.Add(dot);
+        row.Children.Add(title);
+        row.Children.Add(elapsedText);
+
+        Content = new Border
+        {
+            Background = new SolidColorBrush(Color.FromArgb(205, 32, 38, 48)), // 半透明深色
+            CornerRadius = new CornerRadius(16),
+            Padding = new Thickness(12, 7, 14, 7),
+            Child = row
+        };
+
+        // 红点呼吸闪烁（用 DispatcherTimer 而非 Storyboard，规避 Freezable 崩溃坑）
+        bool bright = true;
+        var blink = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(650) };
+        blink.Tick += (_, _) => { bright = !bright; dot.Opacity = bright ? 1.0 : 0.25; };
+        blink.Start();
+        Unloaded += (_, _) => blink.Stop();
+
+        SourceInitialized += (_, _) =>
+        {
+            IntPtr hwnd = new WindowInteropHelper(this).Handle;
+            try { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE); } catch { }
+            try { SetWindowLong(hwnd, GWL_EXSTYLE, GetWindowLong(hwnd, GWL_EXSTYLE) | WS_EX_TRANSPARENT); } catch { }
+        };
+    }
+
+    public void SetElapsed(string text) => elapsedText.Text = text;
+}
+
 internal sealed class RegionOverlay : Window
 {
     private const int WDA_EXCLUDEFROMCAPTURE = 0x11; // 尽力让屏幕捕获忽略本窗口，避免边框被录进视频
