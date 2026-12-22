@@ -51,7 +51,10 @@ public partial class MainWindow : Window
 
     private void ScreenCheck_Changed(object sender, RoutedEventArgs e)
     {
-        if (IsInitialized) UpdateScreenOptionState();
+        // 初始化期间 ScreenCheck 的 IsChecked 赋值会触发本事件，此时其它控件尚未创建，
+        // 必须整体跳过，否则访问 RegionRadio 会空引用导致启动崩溃。
+        if (!IsInitialized) return;
+        UpdateScreenOptionState();
         // 取消录屏时边框没有意义，隐藏；重新勾选且处于框选模式时恢复
         if (ScreenCheck.IsChecked == true) ShowRegionOverlay();
         else HideRegionOverlay();
@@ -87,7 +90,7 @@ public partial class MainWindow : Window
     // regionX/Y/W/H 是物理像素，WPF 窗口用 DIP，需按当前显示器 DPI 换算回去。
     private void ShowRegionOverlay()
     {
-        if (RegionRadio.IsChecked != true || regionW <= 0 || regionH <= 0) return;
+        if (!IsInitialized || RegionRadio == null || RegionRadio.IsChecked != true || regionW <= 0 || regionH <= 0) return;
         double scale = VisualTreeHelper.GetDpi(this).DpiScaleX;
         if (scale <= 0) scale = 1;
         double x = regionX / scale, y = regionY / scale, w = regionW / scale, h = regionH / scale;
