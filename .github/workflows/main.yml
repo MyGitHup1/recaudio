@@ -56,6 +56,8 @@ jobs:
           if (-not (Test-Path $destination)) { throw "FFmpeg was not copied to the publish directory." }
           if ((Get-Item $destination).Length -lt 1MB) { throw "The published ffmpeg.exe is unexpectedly small." }
           Write-Host "Verified FFmpeg: $destination"
+          # 随发布包附许可证与第三方声明，满足 GPLv3 分发义务
+          Copy-Item .\LICENSE, .\THIRD-PARTY-NOTICES.md, .\LICENSE-FFMPEG-GPLv3.txt .\publish\ -Force
           Get-Item .\publish\SystemAudioRecorder.exe, $destination | Select-Object Name, Length
 
       - name: Package application and verify archive contents

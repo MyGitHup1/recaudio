@@ -34,6 +34,7 @@ public partial class MainWindow : Window
     private string? tempVideo, tempSystemAudio, tempMicAudio, tempFinal;
     private bool recording, closingAfterStop;
     private int regionX, regionY, regionW, regionH;
+    private int audioWriteErrorReported; // 0=未上报, 1=本次录制已上报音频写入错误（避免刷屏）
     private RegionOverlay? regionOverlay;
     private RecordingIndicator? recordingIndicator;
     private static string TempDir => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SystemAudioRecorder", "Temp");
@@ -300,6 +301,7 @@ public partial class MainWindow : Window
 
         try
         {
+            Interlocked.Exchange(ref audioWriteErrorReported, 0);
             string id = DateTime.Now.ToString("yyyyMMdd_HHmmss") + "_" + Guid.NewGuid().ToString("N");
             tempVideo = captureScreen ? Path.Combine(TempDir, $"{id}_video.mp4") : null;
             tempSystemAudio = captureSystem ? Path.Combine(TempDir, $"{id}_system.wav") : null;
@@ -487,15 +489,48 @@ public partial class MainWindow : Window
         return string.Join("\n", tail);
     }
 
+    // 音频写入失败（磁盘满/设备流异常等）不能静默吞掉：记录到日志，切回 UI 线程提示并中止继续刷屏
+    private void ReportAudioWriteError(string source, Exception ex)
+    {
+        if (Interlocked.Exchange(ref audioWriteErrorReported, 1) != 0) return; // 本次录制只提示一次
+        string logPath = Path.Combine(TempDir, "audio-write.log");
+        string line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + $" [{source}] 音频写入失败：{ex}";
+        try { File.AppendAllText(logPath, line + Environment.NewLine); } catch { }
+        try
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                StatusDetail.Text = $"{source}写入失败，该路音频可能不完整：{ex.Message}";
+                MessageBox.Show(this, $"{source}写入失败：{ex.Message}\n\n详情已写入：{logPath}\n本次录制该路音频可能不完整。",
+                    "音频写入错误", MessageBoxButton.OK, MessageBoxImage.Warning);
+            });
+        }
+        catch { }
+    }
+
     private void StartSystemAudio()
     {
         systemCapture = new WasapiLoopbackCapture(); systemWriter = new WaveFileWriter(tempSystemAudio!, systemCapture.WaveFormat);
-        systemCapture.DataAvailable += (_, e) => { try { systemWriter?.Write(e.Buffer, 0, e.BytesRecorded); } catch { } };
+        systemCapture.DataAvailable += (_, e) =>
+        {
+            try { systemWriter?.Write(e.Buffer, 0, e.BytesRecorded); }
+            catch (Exception ex) { ReportAudioWriteError("系统声音", ex); }
+        };
         systemCapture.StartRecording();
     }
     private sealed record MicDeviceItem(int Number, string Name)
     {
         public override string ToString() => Name;
+    }
+
+    // 归一化设备名用于匹配：忽略大小写、空白与常见标点差异
+    private static string NormalizeDeviceName(string s)
+    {
+        var sb = new StringBuilder(s.Length);
+        foreach (char c in s)
+            if (!char.IsWhiteSpace(c) && !char.IsPunctuation(c) && !char.IsSymbol(c))
+                sb.Append(char.ToLowerInvariant(c));
+        return sb.ToString();
     }
 
     private void RefreshMicrophoneDevices()
@@ -518,22 +553,35 @@ public partial class MainWindow : Window
         MicCombo.ItemsSource = null;
         MicCombo.ItemsSource = micDevices;
 
-        // 默认选择 Windows 默认输入设备（通过 MMDeviceEnumerator 获取默认设备名后匹配）
+        // 默认选择 Windows 默认输入设备：Multimedia 对应系统「默认输入设备」，
+        // 比 Communications（默认通信设备）更贴近用户预期；名称匹配可能不精确，仅作尽力匹配。
         int defaultIndex = -1;
+        string? defaultName = null;
         try
         {
             using var enumerator = new MMDeviceEnumerator();
-            var endpoint = enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Communications);
-            string? name = endpoint?.FriendlyName;
-            if (!string.IsNullOrWhiteSpace(name))
-                defaultIndex = micDevices.FindIndex(d => d.Name.Contains(name, StringComparison.OrdinalIgnoreCase) ||
-                                                         name.Contains(d.Name, StringComparison.OrdinalIgnoreCase));
+            var endpoint = enumerator.GetDefaultAudioEndpoint(DataFlow.Capture, Role.Multimedia);
+            defaultName = endpoint?.FriendlyName;
             endpoint?.Dispose();
         }
         catch { }
 
+        if (!string.IsNullOrWhiteSpace(defaultName))
+        {
+            string norm = NormalizeDeviceName(defaultName);
+            // 先精确匹配，再退化为包含匹配
+            defaultIndex = micDevices.FindIndex(d => NormalizeDeviceName(d.Name) == norm);
+            if (defaultIndex < 0)
+                defaultIndex = micDevices.FindIndex(d => NormalizeDeviceName(d.Name).Contains(norm) ||
+                                                         norm.Contains(NormalizeDeviceName(d.Name)));
+        }
+
         if (micDevices.Count > 0)
+        {
             MicCombo.SelectedIndex = defaultIndex >= 0 ? defaultIndex : 0;
+            if (defaultIndex < 0 && !string.IsNullOrWhiteSpace(defaultName))
+                MicHint.Text = $"未能自动匹配默认设备「{defaultName}」，已选第一个，请手动确认输入设备。";
+        }
         else
             MicHint.Text = "未检测到可用的麦克风输入设备。";
     }
@@ -575,7 +623,11 @@ public partial class MainWindow : Window
             {
                 capture = new WaveInEvent { DeviceNumber = device.Number, BufferMilliseconds = 100, WaveFormat = fmt };
                 writer = new WaveFileWriter(tempMicAudio!, fmt);
-                capture.DataAvailable += (_, e) => { try { writer.Write(e.Buffer, 0, e.BytesRecorded); } catch { } };
+                capture.DataAvailable += (_, e) =>
+                {
+                    try { writer.Write(e.Buffer, 0, e.BytesRecorded); }
+                    catch (Exception ex) { ReportAudioWriteError("麦克风", ex); }
+                };
                 capture.RecordingStopped += (_, e) =>
                 {
                     if (e.Exception != null)
@@ -830,13 +882,17 @@ public partial class MainWindow : Window
             catch (Exception ex) { MessageBox.Show(this, ex.Message); }
         }
     }
-    private void DeleteButton_Click(object sender, RoutedEventArgs e) { if (MessageBox.Show(this, "确定删除未保存的视频？", "确认", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes) { DeleteTemp(); StartButton.IsEnabled = true; StatusText.Text = "待机"; FileText.Text = "临时录制已删除。"; } }
+    // 根据当前成品类型返回「视频」或「音频」，供删除/关闭确认文案使用
+    private string CurrentMediaKind =>
+        tempFinal != null && Path.GetExtension(tempFinal).Equals(".mp4", StringComparison.OrdinalIgnoreCase) ? "视频" : "音频";
+
+    private void DeleteButton_Click(object sender, RoutedEventArgs e) { if (MessageBox.Show(this, $"确定删除未保存的{CurrentMediaKind}？", "确认", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes) { DeleteTemp(); StartButton.IsEnabled = true; StatusText.Text = "待机"; FileText.Text = "临时录制已删除。"; } }
     private void DeleteTemp() { foreach (var f in new[] { tempFinal, tempVideo, tempSystemAudio, tempMicAudio }) try { if (f != null && File.Exists(f)) File.Delete(f); } catch { } tempFinal = tempVideo = tempSystemAudio = tempMicAudio = null; PreviewButton.IsEnabled = SaveButton.IsEnabled = DeleteButton.IsEnabled = false; }
 
     protected override async void OnClosing(System.ComponentModel.CancelEventArgs e)
     {
         if (recording) { e.Cancel = true; if (MessageBox.Show(this, "正在录制，是否停止并关闭？", "确认", MessageBoxButton.YesNo) == MessageBoxResult.Yes) { closingAfterStop = true; await StopCaptureAsync(true); } return; }
-        if (tempFinal != null && File.Exists(tempFinal)) { var r = MessageBox.Show(this, "有未保存的视频。选择“是”保存，“否”删除，“取消”返回。", "未保存视频", MessageBoxButton.YesNoCancel); if (r == MessageBoxResult.Cancel) { e.Cancel = true; return; } if (r == MessageBoxResult.Yes) { SaveButton_Click(this, new RoutedEventArgs()); if (tempFinal != null) { e.Cancel = true; return; } } else DeleteTemp(); }
+        if (tempFinal != null && File.Exists(tempFinal)) { string kind = CurrentMediaKind; var r = MessageBox.Show(this, $"有未保存的{kind}。选择“是”保存，“否”删除，“取消”返回。", $"未保存{kind}", MessageBoxButton.YesNoCancel); if (r == MessageBoxResult.Cancel) { e.Cancel = true; return; } if (r == MessageBoxResult.Yes) { SaveButton_Click(this, new RoutedEventArgs()); if (tempFinal != null) { e.Cancel = true; return; } } else DeleteTemp(); }
         HideRegionOverlay();
         HideRecordingIndicator();
         base.OnClosing(e);
