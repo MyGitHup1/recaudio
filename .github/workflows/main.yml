@@ -75,7 +75,7 @@ jobs:
             --enable-encoder=libx264,h264_nvenc,hevc_nvenc,aac,pcm_s16le \
             --enable-parser=h264,hevc,aac \
             --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,aac_adtstoasc,extract_extradata \
-            --enable-filter=aresample,aformat,amix,format,anull
+            --enable-filter=aresample,aformat,amix,format,anull,scale,fps
           make -j$(nproc)
           cp ffmpeg.exe ../SystemAudioRecorder/ffmpeg.exe
 
@@ -91,7 +91,7 @@ jobs:
           $mux = (& $ff -hide_banner -muxers 2>&1 | Out-String)
           foreach ($k in @("gdigrab")) { if ($dev -notmatch "\b$k\b") { throw "Missing device: $k" } }
           foreach ($k in @("libx264","h264_nvenc","hevc_nvenc","aac","pcm_s16le")) { if ($enc -notmatch "\b$k\b") { throw "Missing encoder: $k" } }
-          foreach ($k in @("amix","aresample","aformat")) { if ($flt -notmatch "\b$k\b") { throw "Missing filter: $k" } }
+          foreach ($k in @("amix","aresample","aformat","scale","fps")) { if ($flt -notmatch "\b$k\b") { throw "Missing filter: $k" } }
           foreach ($k in @("wav","mov")) { if ($dem -notmatch "\b$k\b") { throw "Missing demuxer: $k" } }
           foreach ($k in @("mp4","wav")) { if ($mux -notmatch "\b$k\b") { throw "Missing muxer: $k" } }
           Write-Host "Minimal FFmpeg capability check passed."
