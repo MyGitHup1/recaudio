@@ -102,6 +102,18 @@ public partial class MainWindow : Window
     [DllImport("user32.dll", SetLastError = true)] private static extern bool GetWindowRect(IntPtr hWnd, out WinRect lpRect);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
     [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+    [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] private static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+    private const int SW_RESTORE = 9;
+    private const int HWND_TOPMOST = -1;
+    private const int HWND_NOTOPMOST = -2;
+    private const uint SWP_NOMOVE = 0x0002, SWP_NOSIZE = 0x0001, SWP_SHOWWINDOW = 0x0040;
+    private IntPtr pinnedWindow = IntPtr.Zero; // 录制期间临时置顶的目标窗口，结束后恢复
 
     private void ScreenCheck_Changed(object sender, RoutedEventArgs e)
     {
@@ -168,6 +180,31 @@ public partial class MainWindow : Window
         h = (bottom - top) & ~1;
         x = left; y = top;
         return w >= 200 && h >= 150;
+    }
+
+    // 录制「指定窗口」前，把目标窗口恢复、置前并临时置顶，保证它完整露在最上层、不被遮挡。
+    // 否则 desktop 区域采集拿到的是覆盖在该区域的其它窗口（或最小化后的无效矩形）。
+    private void BringWindowToFrontForCapture(IntPtr handle)
+    {
+        if (handle == IntPtr.Zero) return;
+        if (IsIconic(handle)) ShowWindow(handle, SW_RESTORE);
+        // 绕过 Windows 前台锁：临时把本线程附加到当前前台线程再置前
+        IntPtr fg = GetForegroundWindow();
+        uint fgTid = fg != IntPtr.Zero ? GetWindowThreadProcessId(fg, out _) : 0;
+        uint curTid = GetCurrentThreadId();
+        bool attached = fgTid != 0 && fgTid != curTid && AttachThreadInput(curTid, fgTid, true);
+        try { SetForegroundWindow(handle); }
+        finally { if (attached) AttachThreadInput(curTid, fgTid, false); }
+        // 置顶确保录制期间不会被其它窗口弹出遮挡；结束后由 ReleasePinnedWindow 恢复
+        SetWindowPos(handle, new IntPtr(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+        pinnedWindow = handle;
+    }
+
+    private void ReleasePinnedWindow()
+    {
+        if (pinnedWindow == IntPtr.Zero) return;
+        SetWindowPos(pinnedWindow, new IntPtr(HWND_NOTOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
+        pinnedWindow = IntPtr.Zero;
     }
 
     private void SelectRegionButton_Click(object sender, RoutedEventArgs e)
@@ -258,6 +295,12 @@ public partial class MainWindow : Window
 
             if (captureScreen)
             {
+                // 指定窗口：先恢复/置前/置顶，再取矩形，避免最小化报错或被其它窗口遮挡录成别的内容
+                if (WindowRadio.IsChecked == true && WindowCombo.SelectedItem is WindowItem target)
+                {
+                    BringWindowToFrontForCapture(target.Handle);
+                    await Task.Delay(200); // 给 DWM 一点时间完成置前与重绘
+                }
                 int fps = SelectedFps();
                 string codec = ((ComboBoxItem)CodecCombo.SelectedItem!).Tag!.ToString()!;
                 string quality = SelectedInt(QualityCombo, 23).ToString();
@@ -554,6 +597,7 @@ public partial class MainWindow : Window
     private async void StopButton_Click(object sender, RoutedEventArgs e) => await StopCaptureAsync(true);
     private async Task StopCaptureAsync(bool keep, bool preserveTempFiles = false, bool fromCrash = false)
     {
+        ReleasePinnedWindow(); // 无论正常结束还是启动异常，都恢复目标窗口层级
         // 重入保护：异常退出与用户点停止可能同时触发，只允许一个清理流程执行
         // 崩溃路径已由 OnFfmpegUnexpectedExit 置位 stopping，这里放行
         if (stopping != 0 && !fromCrash) return;
