@@ -8,6 +8,7 @@ using System.Text;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -224,9 +225,21 @@ public partial class MainWindow : Window
         if (regionOverlay == null)
         {
             regionOverlay = new RegionOverlay();
+            regionOverlay.MinWidthDip = 200 / scale;
+            regionOverlay.MinHeightDip = 150 / scale;
+            regionOverlay.RectChanged = (nx, ny, nw, nh) =>
+            {
+                regionX = (int)Math.Round(nx * scale);
+                regionY = (int)Math.Round(ny * scale);
+                regionW = (int)Math.Round(nw * scale);
+                regionH = (int)Math.Round(nh * scale);
+                RegionText.Text = $"区域：X={regionX}, Y={regionY}, {regionW} × {regionH}";
+            };
             regionOverlay.Show();
         }
         regionOverlay.Place(x, y, w, h);
+        // 录制期间锁定拖动，选区调整阶段保持可交互
+        regionOverlay.SetInteractive(!recording);
     }
 
     private void HideRegionOverlay()
@@ -921,13 +934,30 @@ internal sealed class RecordingIndicator : Window
 
 internal sealed class RegionOverlay : Window
 {
-    private const int WDA_EXCLUDEFROMCAPTURE = 0x11; // 尽力让屏幕捕获忽略本窗口，避免边框被录进视频
+    private const int WDA_EXCLUDEFROMCAPTURE = 0x11; // 尽力让屏幕捕获忽略本窗口，避免边框/手柄被录进视频
     private const int GWL_EXSTYLE = -20;
     private const int WS_EX_TRANSPARENT = 0x20;
 
     [DllImport("user32.dll")] private static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
     [DllImport("user32.dll")] private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
     [DllImport("user32.dll")] private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+    [StructLayout(LayoutKind.Sequential)] private struct NativePoint { public int X, Y; }
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out NativePoint lpPoint);
+
+    private enum DragMode { None, Move, NW, N, NE, E, SE, S, SW, W }
+
+    private readonly Grid root;
+    private readonly TextBlock sizeText;
+    private readonly Border sizeTag;
+    private readonly List<Border> handles = new();
+    private DragMode mode = DragMode.None;
+    private Point dragStart;
+    private double startL, startT, startW, startH;
+    private bool interactive = true;
+    public double MinWidthDip { get; set; } = 120;
+    public double MinHeightDip { get; set; } = 90;
+    // 位置/尺寸变化回调（DIP 坐标），由 MainWindow 换算回物理像素并更新界面
+    public Action<double, double, double, double>? RectChanged;
 
     public RegionOverlay()
     {
@@ -936,35 +966,183 @@ internal sealed class RegionOverlay : Window
         Background = Brushes.Transparent;
         Topmost = true;
         ShowInTaskbar = false;
-        IsHitTestVisible = false;
         Focusable = false;
         ResizeMode = ResizeMode.NoResize;
 
+        // 命中层：极低不透明度的背景，既能接收拖动又几乎不可见
+        root = new Grid { Background = new SolidColorBrush(Color.FromArgb(1, 0, 0, 0)), Cursor = Cursors.SizeAll };
         var box = new System.Windows.Shapes.Rectangle
         {
             Stroke = new SolidColorBrush(Color.FromArgb(255, 64, 158, 255)), // #409EFF
             StrokeThickness = 2,
             StrokeDashArray = new DoubleCollection { 6, 4 },
-            Fill = new SolidColorBrush(Color.FromArgb(18, 64, 158, 255)),
+            Fill = new SolidColorBrush(Color.FromArgb(14, 64, 158, 255)),
             RadiusX = 3,
             RadiusY = 3,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            VerticalAlignment = VerticalAlignment.Stretch,
-            Margin = new Thickness(1, 1, 1, 1)
+            IsHitTestVisible = false,
+            Margin = new Thickness(1)
         };
-        Content = box;
+        root.Children.Add(box);
+
+        // 实时尺寸标签，浮在选框上方
+        sizeText = new TextBlock { Foreground = Brushes.White, FontSize = 11, FontFamily = new FontFamily("Microsoft YaHei, Segoe UI") };
+        sizeTag = new Border
+        {
+            Background = new SolidColorBrush(Color.FromArgb(210, 48, 49, 51)),
+            CornerRadius = new CornerRadius(3),
+            Padding = new Thickness(6, 2, 6, 2),
+            Child = sizeText,
+            IsHitTestVisible = false,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(14, 4, 0, 0)
+        };
+        root.Children.Add(sizeTag);
+
+        // 8 个缩放手柄（四角 + 四边中点），贴框内侧对齐避免被窗口边界裁剪
+        var zero = new Thickness(0);
+        AddHandle(HorizontalAlignment.Left, VerticalAlignment.Top, zero, Cursors.SizeNWSE, DragMode.NW);
+        AddHandle(HorizontalAlignment.Center, VerticalAlignment.Top, zero, Cursors.SizeNS, DragMode.N);
+        AddHandle(HorizontalAlignment.Right, VerticalAlignment.Top, zero, Cursors.SizeNESW, DragMode.NE);
+        AddHandle(HorizontalAlignment.Right, VerticalAlignment.Center, zero, Cursors.SizeWE, DragMode.E);
+        AddHandle(HorizontalAlignment.Right, VerticalAlignment.Bottom, zero, Cursors.SizeNWSE, DragMode.SE);
+        AddHandle(HorizontalAlignment.Center, VerticalAlignment.Bottom, zero, Cursors.SizeNS, DragMode.S);
+        AddHandle(HorizontalAlignment.Left, VerticalAlignment.Bottom, zero, Cursors.SizeNESW, DragMode.SW);
+        AddHandle(HorizontalAlignment.Left, VerticalAlignment.Center, zero, Cursors.SizeWE, DragMode.W);
+
+        Content = root;
+        root.MouseLeftButtonDown += OnMouseDown;
+        root.MouseMove += OnMouseMove;
+        root.MouseLeftButtonUp += OnMouseUp;
 
         SourceInitialized += (_, _) =>
         {
             IntPtr hwnd = new WindowInteropHelper(this).Handle;
             try { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE); } catch { }
-            try { SetWindowLong(hwnd, GWL_EXSTYLE, GetWindowLong(hwnd, GWL_EXSTYLE) | WS_EX_TRANSPARENT); } catch { }
+            ApplyHitTransparency();
         };
+    }
+
+    private void AddHandle(HorizontalAlignment ha, VerticalAlignment va, Thickness margin, Cursor cursor, DragMode mode)
+    {
+        var h = new Border
+        {
+            Width = 10, Height = 10,
+            Background = Brushes.White,
+            BorderBrush = new SolidColorBrush(Color.FromArgb(255, 64, 158, 255)),
+            BorderThickness = new Thickness(2),
+            CornerRadius = new CornerRadius(2),
+            HorizontalAlignment = ha, VerticalAlignment = va, Margin = margin,
+            Cursor = cursor,
+            Tag = mode
+        };
+        handles.Add(h);
+        root.Children.Add(h);
+    }
+
+    // 用屏幕 DIP 坐标计算拖动位移：窗口跟随移动时相对坐标会「粘住」，屏幕坐标不会
+    private Point CursorDip()
+    {
+        GetCursorPos(out var pt);
+        double scale = VisualTreeHelper.GetDpi(this).DpiScaleX;
+        if (scale <= 0) scale = 1;
+        return new Point(pt.X / scale, pt.Y / scale);
+    }
+
+    private void OnMouseDown(object s, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (!interactive) return;
+        mode = (e.OriginalSource as FrameworkElement)?.Tag is DragMode m ? m : DragMode.Move;
+        dragStart = CursorDip();
+        startL = Left; startT = Top; startW = Width; startH = Height;
+        CaptureMouse();
+        e.Handled = true;
+    }
+
+    private void OnMouseMove(object s, System.Windows.Input.MouseEventArgs e)
+    {
+        if (mode == DragMode.None) return;
+        var p = CursorDip();
+        double dx = p.X - dragStart.X, dy = p.Y - dragStart.Y;
+        double l = startL, t = startT, w = startW, h = startH;
+
+        switch (mode)
+        {
+            case DragMode.Move: l += dx; t += dy; break;
+            case DragMode.NW: l += dx; t += dy; w -= dx; h -= dy; break;
+            case DragMode.N: t += dy; h -= dy; break;
+            case DragMode.NE: t += dy; w += dx; h -= dy; break;
+            case DragMode.E: w += dx; break;
+            case DragMode.SE: w += dx; h += dy; break;
+            case DragMode.S: h += dy; break;
+            case DragMode.SW: l += dx; w -= dx; h += dy; break;
+            case DragMode.W: l += dx; w -= dx; break;
+        }
+
+        // 最小尺寸约束（左/上边拖动时要反向补偿位置）
+        if (w < MinWidthDip)
+        {
+            if (mode == DragMode.NW || mode == DragMode.W || mode == DragMode.SW) l = startL + startW - MinWidthDip;
+            w = MinWidthDip;
+        }
+        if (h < MinHeightDip)
+        {
+            if (mode == DragMode.NW || mode == DragMode.N || mode == DragMode.NE) t = startT + startH - MinHeightDip;
+            h = MinHeightDip;
+        }
+
+        // 限制在虚拟屏幕内
+        double vx = SystemParameters.VirtualScreenLeft, vy = SystemParameters.VirtualScreenTop;
+        double vr = vx + SystemParameters.VirtualScreenWidth, vb = vy + SystemParameters.VirtualScreenHeight;
+        l = Math.Max(vx, Math.Min(l, vr - w));
+        t = Math.Max(vy, Math.Min(t, vb - h));
+
+        Apply(l, t, w, h);
+    }
+
+    private void OnMouseUp(object s, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (mode == DragMode.None) return;
+        mode = DragMode.None;
+        ReleaseMouseCapture();
+    }
+
+    private void Apply(double x, double y, double w, double h)
+    {
+        Left = x; Top = y; Width = w; Height = h;
+        double scale = VisualTreeHelper.GetDpi(this).DpiScaleX;
+        if (scale <= 0) scale = 1;
+        sizeText.Text = $"{Math.Round(w * scale)} × {Math.Round(h * scale)}";
+        RectChanged?.Invoke(x, y, w, h);
     }
 
     public void Place(double x, double y, double w, double h)
     {
-        Left = x; Top = y; Width = w; Height = h;
+        Apply(x, y, w, h);
+    }
+
+    // 录制期间锁定交互并穿透鼠标，避免挡住用户操作；结束后恢复可调
+    public void SetInteractive(bool value)
+    {
+        interactive = value;
+        if (!value) { mode = DragMode.None; ReleaseMouseCapture(); }
+        foreach (var h in handles) h.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
+        sizeTag.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
+        root.Cursor = value ? Cursors.SizeAll : Cursors.Arrow;
+        ApplyHitTransparency();
+    }
+
+    private void ApplyHitTransparency()
+    {
+        IntPtr hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd == IntPtr.Zero) return;
+        try
+        {
+            int ex = GetWindowLong(hwnd, GWL_EXSTYLE);
+            ex = interactive ? (ex & ~WS_EX_TRANSPARENT) : (ex | WS_EX_TRANSPARENT);
+            SetWindowLong(hwnd, GWL_EXSTYLE, ex);
+        }
+        catch { }
     }
 }
 
