@@ -47,15 +47,56 @@ public partial class MainWindow : Window
         WindowRadio.Checked += (_, _) => { WindowCombo.IsEnabled = true; HideRegionOverlay(); };
         FullScreenRadio.Checked += (_, _) => { WindowCombo.IsEnabled = false; HideRegionOverlay(); };
         RegionRadio.Checked += (_, _) => { WindowCombo.IsEnabled = false; ShowRegionOverlay(); };
-        // F9 一键切换开始/停止录制（与按钮行为一致，复用按钮的禁用与重入保护）
-        PreviewKeyDown += (_, e) =>
-        {
-            if (e.Key != System.Windows.Input.Key.F9 || e.IsRepeat) return;
-            e.Handled = true;
-            if (recording) _ = StopCaptureAsync(true);
-            else if (StartButton.IsEnabled) StartButton_Click(this, new RoutedEventArgs());
-        };
     }
+
+    // 全局热键 F9：无论焦点在哪个程序，一键切换开始/停止录制
+    private const int HotKeyId = 9001;
+    private const int WmHotKey = 0x0312;
+    private const uint VkF9 = 0x78;
+    private HwndSource? hwndSource;
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        hwndSource = (HwndSource?)PresentationSource.FromVisual(this);
+        if (hwndSource == null) return;
+        hwndSource.AddHook(HwndHook);
+        // 第二个参数 0 = 无修饰键（MOD_NONE）；注册失败通常是被其它程序占用
+        if (!RegisterHotKey(hwndSource.Handle, HotKeyId, 0, VkF9))
+            Dispatcher.BeginInvoke(() => MessageBox.Show(this, "全局快捷键 F9 注册失败，可能被其它程序占用。仍可点击按钮录制。", "快捷键", MessageBoxButton.OK, MessageBoxImage.Warning));
+    }
+
+    private IntPtr HwndHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        // WM_HOTKEY 在 UI 线程的消息循环里触发，可直接操作控件
+        if (msg == WmHotKey && wParam.ToInt32() == HotKeyId)
+        {
+            handled = true;
+            ToggleRecording();
+        }
+        return IntPtr.Zero;
+    }
+
+    private void ToggleRecording()
+    {
+        // 复用按钮的禁用状态与 StopCaptureAsync 的重入保护
+        if (recording) _ = StopCaptureAsync(true);
+        else if (StartButton.IsEnabled) StartButton_Click(this, new RoutedEventArgs());
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        if (hwndSource != null)
+        {
+            UnregisterHotKey(hwndSource.Handle, HotKeyId);
+            hwndSource.RemoveHook(HwndHook);
+            hwndSource = null;
+        }
+        base.OnClosed(e);
+    }
+
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool UnregisterHotKey(IntPtr hWnd, int id);
 
     private void ScreenCheck_Changed(object sender, RoutedEventArgs e)
     {
