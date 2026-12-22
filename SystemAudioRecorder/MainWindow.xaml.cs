@@ -941,8 +941,17 @@ internal sealed class RegionOverlay : Window
     [DllImport("user32.dll")] private static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
     [DllImport("user32.dll")] private static extern int GetWindowLong(IntPtr hWnd, int nIndex);
     [DllImport("user32.dll")] private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+    [DllImport("user32.dll")] private static extern bool SetCapture(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool ReleaseCapture();
     [StructLayout(LayoutKind.Sequential)] private struct NativePoint { public int X, Y; }
     [DllImport("user32.dll")] private static extern bool GetCursorPos(out NativePoint lpPoint);
+
+    private const int WM_LBUTTONDOWN = 0x0201;
+    private const int WM_MOUSEMOVE = 0x0200;
+    private const int WM_LBUTTONUP = 0x0202;
+
+    private IntPtr hwnd = IntPtr.Zero;
+    private HwndSource? source;
 
     private enum DragMode { None, Move, NW, N, NE, E, SE, S, SW, W }
 
@@ -1011,13 +1020,12 @@ internal sealed class RegionOverlay : Window
         AddHandle(HorizontalAlignment.Left, VerticalAlignment.Center, zero, Cursors.SizeWE, DragMode.W);
 
         Content = root;
-        root.MouseLeftButtonDown += OnMouseDown;
-        root.MouseMove += OnMouseMove;
-        root.MouseLeftButtonUp += OnMouseUp;
 
         SourceInitialized += (_, _) =>
         {
-            IntPtr hwnd = new WindowInteropHelper(this).Handle;
+            hwnd = new WindowInteropHelper(this).Handle;
+            source = HwndSource.FromHwnd(hwnd);
+            source?.AddHook(WndProc);
             try { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE); } catch { }
             ApplyHitTransparency();
         };
@@ -1049,19 +1057,53 @@ internal sealed class RegionOverlay : Window
         return new Point(pt.X / scale, pt.Y / scale);
     }
 
-    private void OnMouseDown(object s, System.Windows.Input.MouseButtonEventArgs e)
+    // 用 Win32 窗口消息 + SetCapture 处理拖动：
+    // WPF 的 CaptureMouse 捕获到 Window 后，MouseMove/MouseUp 只从捕获元素向上冒泡，
+    // 不会下发到子元素 root，导致按下后收不到拖动事件（移动/8 手柄全部失效，且 mode 卡住造成"跟随"）。
+    // 直接拦截窗口消息并用屏幕坐标计算位移，彻底绕开 WPF 捕获路由问题。
+    private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
-        if (!interactive) return;
-        mode = (e.OriginalSource as FrameworkElement)?.Tag is DragMode m ? m : DragMode.Move;
-        dragStart = CursorDip();
-        startL = Left; startT = Top; startW = Width; startH = Height;
-        CaptureMouse();
-        e.Handled = true;
+        if (!interactive) return IntPtr.Zero;
+        if (msg == WM_LBUTTONDOWN)
+        {
+            var p = CursorDip();
+            double rx = p.X - Left, ry = p.Y - Top;
+            const double edge = 12; // 手柄命中带（DIP）
+            bool nearL = rx <= edge, nearR = rx >= Width - edge;
+            bool nearT = ry <= edge, nearB = ry >= Height - edge;
+            mode = (nearL, nearT, nearR, nearB) switch
+            {
+                (true, true, _, _) => DragMode.NW,
+                (_, true, true, _) => DragMode.NE,
+                (true, _, _, true) => DragMode.SW,
+                (_, _, true, true) => DragMode.SE,
+                (true, _, _, _) => DragMode.W,
+                (_, _, true, _) => DragMode.E,
+                (_, true, _, _) => DragMode.N,
+                (_, _, _, true) => DragMode.S,
+                _ => DragMode.Move
+            };
+            dragStart = p;
+            startL = Left; startT = Top; startW = Width; startH = Height;
+            SetCapture(hwnd);
+            handled = true;
+        }
+        else if (msg == WM_MOUSEMOVE && mode != DragMode.None)
+        {
+            UpdateDrag();
+            handled = true;
+        }
+        else if (msg == WM_LBUTTONUP && mode != DragMode.None)
+        {
+            mode = DragMode.None;
+            ReleaseCapture();
+            handled = true;
+        }
+        return IntPtr.Zero;
     }
 
-    private void OnMouseMove(object s, System.Windows.Input.MouseEventArgs e)
+    private void UpdateDrag()
     {
-        if (mode == DragMode.None) return;
         var p = CursorDip();
         double dx = p.X - dragStart.X, dy = p.Y - dragStart.Y;
         double l = startL, t = startT, w = startW, h = startH;
@@ -1100,13 +1142,6 @@ internal sealed class RegionOverlay : Window
         Apply(l, t, w, h);
     }
 
-    private void OnMouseUp(object s, System.Windows.Input.MouseButtonEventArgs e)
-    {
-        if (mode == DragMode.None) return;
-        mode = DragMode.None;
-        ReleaseMouseCapture();
-    }
-
     private void Apply(double x, double y, double w, double h)
     {
         Left = x; Top = y; Width = w; Height = h;
@@ -1125,7 +1160,7 @@ internal sealed class RegionOverlay : Window
     public void SetInteractive(bool value)
     {
         interactive = value;
-        if (!value) { mode = DragMode.None; ReleaseMouseCapture(); }
+        if (!value) { mode = DragMode.None; if (hwnd != IntPtr.Zero) ReleaseCapture(); }
         foreach (var h in handles) h.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
         sizeTag.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
         root.Cursor = value ? Cursors.SizeAll : Cursors.Arrow;

@@ -20,65 +20,9 @@ jobs:
         with:
           dotnet-version: 8.0.x
 
-      # 定制编译仅含本项目所需模块的精简 FFmpeg（约 13MB，替代 80MB 的 gyan 完整版）
-      # 用到：gdigrab 采集、libx264/h264_nvenc/hevc_nvenc/aac/pcm_s16le 编码、
-      #       aresample/aformat/amix 混音滤镜、wav/mov 解复用、mp4/wav 复用
-      - name: Setup MSYS2
-        uses: msys2/setup-msys2@v2
-        with:
-          msystem: MINGW64
-          update: true
-          install: >-
-            git
-            make
-            diffutils
-            nasm
-            pkgconf
-            mingw-w64-x86_64-gcc
-            mingw-w64-x86_64-libx264
-
-      - name: Build minimal FFmpeg
-        shell: msys2 {0}
-        run: |
-          set -e
-          git clone --depth 1 https://git.videolan.org/git/ffmpeg/nv-codec-headers.git
-          make -C nv-codec-headers install PREFIX=/mingw64
-          git clone --depth 1 --branch n7.1.1 https://github.com/FFmpeg/FFmpeg.git ffmpeg-src
-          cd ffmpeg-src
-          ./configure \
-            --arch=x86_64 \
-            --enable-gpl \
-            --enable-version3 \
-            --enable-static \
-            --disable-shared \
-            --disable-autodetect \
-            --disable-w32threads \
-            --disable-doc \
-            --disable-ffplay \
-            --disable-ffprobe \
-            --disable-network \
-            --disable-postproc \
-            --disable-everything \
-            --enable-ffmpeg \
-            --enable-libx264 \
-            --enable-ffnvcodec \
-            --enable-nvenc \
-            --enable-swscale \
-            --enable-swresample \
-            --extra-ldflags="-static -static-libgcc -static-libstdc++ -lwinmm" \
-            --pkg-config-flags="--static" \
-            --enable-indev=gdigrab \
-            --enable-protocol=file,pipe \
-            --enable-demuxer=wav,mov \
-            --enable-muxer=mp4,wav \
-            --enable-decoder=pcm_s16le,pcm_f32le,pcm_s24le \
-            --enable-encoder=libx264,h264_nvenc,hevc_nvenc,aac,pcm_s16le \
-            --enable-parser=h264,hevc,aac \
-            --enable-bsf=h264_mp4toannexb,hevc_mp4toannexb,aac_adtstoasc,extract_extradata \
-            --enable-filter=aresample,aformat,amix,format,anull,scale,fps
-          make -j$(nproc)
-          cp ffmpeg.exe ../SystemAudioRecorder/ffmpeg.exe
-
+      # 精简 FFmpeg（约 5.6MB，替代 80MB 的 gyan 完整版）已随仓库提供于 SystemAudioRecorder/ffmpeg.exe，
+      # 无需每次在 CI 上装 MSYS2 + 从源码编译，构建时间从 ~5 分钟降到 ~1 分钟。
+      # 如需重新编译，配置见下方注释（n7.1.1 + --disable-everything，仅启用 gdigrab/libx264/nvenc/aac 等）。
       - name: Verify minimal FFmpeg capabilities
         shell: pwsh
         run: |
